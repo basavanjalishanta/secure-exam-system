@@ -202,8 +202,10 @@ def index_chunks(subject_id: str, document_id: str, doc_type: str, chunks: list[
                 "subject_id": subject_id,
                 "document_id": document_id,
                 "doc_type": doc_type,
+                "document_type": doc_type,
                 "text": c["text"],
                 "unit": c.get("unit"),
+                "unit_number": c.get("unit_number", c.get("unit")),
                 "index": c.get("index"),
                 "embedding": emb,
                 "created_at": db.utcnow(),
@@ -233,12 +235,62 @@ def _ensure_subject_chunks(subject_id: str, doc_types: list[str] | None = None):
         for document in documents:
             document_id = str(document.get("_id") or "")
             text = document.get("extracted_text")
-            if not document_id or document_id in indexed_ids:
+            if not document_id:
+                continue
+            if "unit_number" in document:
+                assigned_unit = document.get("unit_number")
+            else:
+                assigned_unit = document.get("assigned_unit", document.get("unit"))
+            if "unit_number" not in document and assigned_unit is None:
+                assigned_unit = document_service.infer_unit_from_filename(
+                    document.get("filename", "")
+                )
+            if document_id in indexed_ids:
+                legacy_chunks = chunks_collection.find(
+                    {
+                        "subject_id": subject_id,
+                        "document_id": document_id,
+                        "$or": [{"unit_number": {"$exists": False}}, {"unit_number": None}],
+                    },
+                    {"_id": 1, "unit": 1},
+                )
+                for chunk in legacy_chunks:
+                    chunk_unit = chunk.get("unit")
+                    if chunk_unit is None:
+                        chunk_unit = assigned_unit
+                    if chunk_unit is None:
+                        continue
+                    chunks_collection.update_one(
+                        {"_id": chunk["_id"]},
+                        {
+                            "$set": {
+                                "unit": chunk_unit,
+                                "unit_number": chunk_unit,
+                                "document_type": document.get("type", "notes"),
+                            }
+                        },
+                    )
+                if assigned_unit is not None and "unit_number" not in document:
+                    db.documents().update_one(
+                        {"_id": document["_id"]},
+                        {
+                            "$set": {
+                                "unit": assigned_unit,
+                                "unit_number": assigned_unit,
+                                "assigned_unit": assigned_unit,
+                                "document_type": document.get("type", "notes"),
+                            }
+                        },
+                    )
                 continue
             if not isinstance(text, str) or not text.strip():
                 continue
 
-            chunks = document_service.chunk_text(text)
+            chunks = document_service.chunk_text(
+                text,
+                default_unit=assigned_unit,
+                force_unit=assigned_unit,
+            )
             if chunks:
                 index_chunks(
                     subject_id,
@@ -247,6 +299,18 @@ def _ensure_subject_chunks(subject_id: str, doc_types: list[str] | None = None):
                     chunks,
                 )
                 indexed_ids.add(document_id)
+                if assigned_unit is not None and "unit_number" not in document:
+                    db.documents().update_one(
+                        {"_id": document["_id"]},
+                        {
+                            "$set": {
+                                "unit": assigned_unit,
+                                "unit_number": assigned_unit,
+                                "assigned_unit": assigned_unit,
+                                "document_type": document.get("type", "notes"),
+                            }
+                        },
+                    )
 
 
 def retrieve(subject_id: str, query: str, unit: int | None = None, top_k: int | None = None,
@@ -255,7 +319,7 @@ def retrieve(subject_id: str, query: str, unit: int | None = None, top_k: int | 
     q_emb = embed_text(query)
     mongo_filter = {"subject_id": subject_id}
     if unit is not None:
-        mongo_filter["$or"] = [{"unit": unit}, {"unit": None}]
+        mongo_filter["unit_number"] = unit
     if doc_types:
         mongo_filter["doc_type"] = {"$in": doc_types}
 
@@ -270,7 +334,7 @@ def retrieve(subject_id: str, query: str, unit: int | None = None, top_k: int | 
             continue
         score = cosine(q_emb, row["embedding"])
         # prefer chunks explicitly tagged with the requested unit
-        if unit is not None and row.get("unit") == unit:
+        if unit is not None and row.get("unit_number") == unit:
             score += 0.05
         scored.append((score, row))
     scored.sort(key=lambda x: x[0], reverse=True)
@@ -297,32 +361,48 @@ def retrieve(subject_id: str, query: str, unit: int | None = None, top_k: int | 
 
 def build_context(passages: list[dict], max_chars: int = 4000) -> str:
     out, total = [], 0
+    if max_chars <= 0:
+        return ""
     for i, p in enumerate(passages, 1):
-        block = f"[Source {i} | {p.get('doc_type')} | unit {p.get('unit')}]\n{p['text']}"
-        if total + len(block) > max_chars:
+        header = f"[Source {i} | {p.get('doc_type')} | unit {p.get('unit')}]\n"
+        separator = "\n\n" if out else ""
+        available = max_chars - total - len(separator) - len(header)
+        if available <= 0:
             break
+        text = str(p.get("text") or "")
+        truncated = len(text) > available
+        block = header + text[:available]
         out.append(block)
-        total += len(block)
+        total += len(separator) + len(block)
+        if truncated:
+            break
     return "\n\n".join(out)
 
 
 # ---------------- Duplicate detection ----------------
-def is_duplicate(subject_id: str, question_text: str, extra_pool: list[str] | None = None):
+def is_duplicate(
+    subject_id: str,
+    question_text: str,
+    extra_pool: list[str] | None = None,
+    *,
+    include_question_bank: bool = True,
+):
     """Return (is_dup, best_score, matched_question)."""
     q_emb = embed_text(question_text)
     best_score, matched = 0.0, None
 
-    collection = db.question_bank()
-    rows = list(collection.find({"subject_id": subject_id}, {"question": 1, "embedding": 1}))
-    _repair_stored_embeddings(collection, rows, "question", len(q_emb))
+    if include_question_bank:
+        collection = db.question_bank()
+        rows = list(collection.find({"subject_id": subject_id}, {"question": 1, "embedding": 1}))
+        _repair_stored_embeddings(collection, rows, "question", len(q_emb))
 
-    for row in rows:
-        emb = row.get("embedding")
-        if _embedding_dimension(emb) != len(q_emb):
-            continue
-        s = cosine(q_emb, emb)
-        if s > best_score:
-            best_score, matched = s, row["question"]
+        for row in rows:
+            emb = row.get("embedding")
+            if _embedding_dimension(emb) != len(q_emb):
+                continue
+            s = cosine(q_emb, emb)
+            if s > best_score:
+                best_score, matched = s, row["question"]
 
     if extra_pool:
         extra_embs = embed_texts(extra_pool)

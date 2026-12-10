@@ -48,7 +48,7 @@ export default function Layout() {
   const closeMobile = () => setMobileOpen(false);
 
   return (
-    <div className="flex min-h-screen flex-col md:flex-row">
+    <div className="flex min-h-screen flex-col md:h-screen md:min-h-0 md:flex-row md:overflow-hidden">
       {/* Mobile top navigation header */}
       <header className="flex items-center justify-between border-b border-slate-200 bg-white px-4 py-3 md:hidden">
         <div>
@@ -76,13 +76,13 @@ export default function Layout() {
       <aside
         className={`${
           mobileOpen ? "flex" : "hidden"
-        } w-full shrink-0 flex-col border-r border-slate-200 bg-white md:flex md:w-64`}
+        } w-full shrink-0 flex-col border-r border-slate-200 bg-white md:flex md:h-screen md:min-h-0 md:w-64 md:overflow-hidden`}
       >
         <div className="hidden border-b border-slate-200 px-5 py-4 md:block">
           <p className="text-sm font-semibold text-brand-700">SecureExam AI</p>
           <p className="text-xs text-slate-400">Question Paper Management</p>
         </div>
-        <nav className="flex-1 space-y-1 overflow-y-auto p-3">
+        <nav className="min-h-0 flex-1 space-y-1 overflow-y-auto overscroll-contain p-3">
           {items.map(([to, label]) => (
             <NavLink
               key={to}
@@ -114,7 +114,7 @@ export default function Layout() {
           </button>
         </div>
       </aside>
-      <main className="flex-1 overflow-x-hidden p-6">
+      <main className="min-w-0 flex-1 overflow-x-auto p-6 md:h-screen md:min-h-0 md:overflow-y-auto md:overscroll-contain">
         <Outlet />
       </main>
     </div>

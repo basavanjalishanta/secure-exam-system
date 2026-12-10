@@ -39,7 +39,10 @@ export default function QuestionReview() {
       const r = await api.post("/questions/regenerate", {
         subject_id: subjectId,
         question: questions[i],
-        existing_questions: questions.map((q) => q.question),
+        // The API adds the selected question itself to the exclusion list.
+        // Send only the other questions so it is checked exactly once.
+        existing_questions: questions.filter((_, index) => index !== i).map((q) => q.question),
+        existing_topics: questions.filter((_, index) => index !== i).map((q) => q.topic).filter(Boolean),
       });
       update(i, r.data.question);
     } catch (e: any) {

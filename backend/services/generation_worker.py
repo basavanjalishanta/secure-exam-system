@@ -2,7 +2,7 @@
 
 Ensures question generation runs asynchronously without blocking HTTP requests:
 - Generates questions one-by-one with deterministic blueprint slot mapping.
-- Bounded retries per slot; semantic duplicates are rejected before persistence.
+- Bounded retries per slot; only duplicates within the current paper are rejected.
 - Saves every generated question immediately (incremental persistence).
 - Fault-tolerant: preserves successful questions even if later slots fail.
 - Live stage, progress, and error tracking in MongoDB.
@@ -88,6 +88,7 @@ def _assign_topic_hints(plan: list[dict], topic_hints: dict | None) -> None:
         if topics:
             offset = topic_offsets.get(unit_number, 0)
             slot["topic_hint"] = topics[offset % len(topics)]
+            slot["topic_hint_source"] = "user"
             topic_offsets[unit_number] = offset + 1
 
 
@@ -96,7 +97,10 @@ def _extract_topic_candidates(context: str) -> list[str]:
     candidates = []
     seen = set()
     markers = list(re.finditer(r"\boutline\s*:\s*", text, re.IGNORECASE))
-    sentence_words = {"is", "are", "was", "were", "an", "the", "this", "that", "which", "can"}
+    sentence_words = {
+        "is", "are", "was", "were", "an", "the", "this", "that", "which", "can",
+        "will", "shall", "enable", "students", "student", "course", "outcomes",
+    }
 
     def add_candidate(raw: str) -> None:
         value = re.sub(r"\s+", " ", raw).strip(" \t\r\n:.-|")
@@ -112,6 +116,8 @@ def _extract_topic_candidates(context: str) -> list[str]:
             or len(value) > 80
             or len(words) > 6
             or any(word.casefold() in sentence_words for word in words)
+            or re.search(r"\b(?:co|po|pso)\s*[-:]?\s*\d+\b", value, re.IGNORECASE)
+            or re.search(r"\b(?:this course|course outcomes?|learning outcomes?)\b", value, re.IGNORECASE)
             or value.casefold() in {
                 "definition", "syntax", "example", "examples", "outline", "unit", "module", "chapter",
             }
@@ -211,35 +217,73 @@ def _assign_auto_topic_hints(
         offset = offsets.get(unit_number, 0)
         if offset < len(topics):
             slot["topic_hint"] = topics[offset]
+            slot["topic_hint_source"] = "auto"
             offsets[unit_number] = offset + 1
 
 
+def _alternate_topic_hints(
+    context: str,
+    current_topic: str,
+    current_questions: list[str],
+    current_topics: list[str],
+) -> list[str]:
+    def normalize(value: str) -> str:
+        return re.sub(r"[^a-z0-9]+", " ", value.casefold()).strip()
+
+    used = {normalize(topic) for topic in current_topics if isinstance(topic, str)}
+    used.add(normalize(current_topic))
+    return [
+        topic
+        for topic in _extract_topic_candidates(context)
+        if normalize(topic) not in used and _topic_usage_count(topic, current_questions) == 0
+    ]
+
+
 def generate_unique_question(*, subject: dict, slot: dict, context: str,
-                             previous_questions: list[str], max_attempts: int = 3) -> dict | None:
-    """Generate a question that is not too similar to stored or already accepted questions."""
+                             previous_questions: list[str], max_attempts: int = 3,
+                             used_topics: list[str] | None = None) -> dict | None:
+    """Generate a question that is not too similar to another question in this paper."""
     subject_id = str(subject["_id"])
     avoid = list(dict.fromkeys(
         question.strip() for question in previous_questions
         if isinstance(question, str) and question.strip()
     ))
-    topic_hint = _slot_topic_hint(subject, slot, context)
-    candidate_count = 1 if slot.get("topic_hint") else 2
+    original_topic_hint = _slot_topic_hint(subject, slot, context)
+    can_rotate_topic = slot.get("topic_hint_source") == "auto" or not slot.get("topic_hint")
+    alternate_topics = (
+        _alternate_topic_hints(context, original_topic_hint, avoid, used_topics or [])
+        if can_rotate_topic
+        else []
+    )
+    topic_options = [original_topic_hint, *alternate_topics]
+    # Auto-selected hints represent broad unit labels. Ask for several candidates
+    # so similarity filtering can choose a distinct question within that concept.
+    # Even with a lecturer-selected topic, ask for two variants so duplicate
+    # filtering has a real alternative while preserving the requested concept.
+    candidate_count = 2
     last_rejected_question = None
 
     for attempt in range(1, max_attempts + 1):
+        topic_hint = topic_options[min(attempt - 1, len(topic_options) - 1)]
         variation_instruction = ""
         if attempt == 1:
-            variation_instruction = f"Focus on the named concept '{topic_hint}'. " if slot.get("topic_hint") else ""
-            variation_instruction += (
-                f"Return {candidate_count} distinct candidates about different named concepts; "
-                "do not paraphrase previous questions or use generic filler."
-            )
+            if slot.get("topic_hint"):
+                variation_instruction = (
+                    f"Focus only on the named concept '{topic_hint}'. Return {candidate_count} "
+                    "candidates that test different aspects or use different question forms; "
+                    "do not paraphrase previous questions or use generic filler."
+                )
+            else:
+                variation_instruction = (
+                    f"Return {candidate_count} distinct candidates about different named concepts; "
+                    "do not paraphrase previous questions or use generic filler."
+                )
         elif last_rejected_question:
             if slot.get("topic_hint"):
                 variation_instruction = (
-                    "Earlier candidates were rejected as duplicates. Do not repeat or paraphrase "
-                    f"this question: {last_rejected_question} Keep the question focused on "
-                    f"'{topic_hint}', but test a different aspect and use a different question form."
+                    "Earlier candidates duplicated questions already in this paper. Do not repeat or "
+                    f"paraphrase this question: {last_rejected_question} Focus on the distinct unit concept "
+                    f"'{topic_hint}' and use a different question form."
                 )
             else:
                 variation_instruction = (
@@ -266,7 +310,10 @@ def generate_unique_question(*, subject: dict, slot: dict, context: str,
 
         for candidate in candidates:
             is_duplicate, score, matched = rag_service.is_duplicate(
-                subject_id, candidate["question"], extra_pool=avoid
+                subject_id,
+                candidate["question"],
+                extra_pool=avoid,
+                include_question_bank=False,
             )
             if is_duplicate:
                 logger.info(
@@ -352,7 +399,7 @@ def _process_job(job_id: str):
         subject_id = job["subject_id"]
         subject = db.subjects().find_one({"_id": ObjectId(subject_id)})
         plan = job["plan"]
-        previous = _previous_questions(subject_id)
+        historical_questions = _previous_questions(subject_id)
         topics_by_unit = {}
         for unit in dict.fromkeys(int(slot["unit"]) for slot in plan):
             if any(int(slot["unit"]) == unit and not slot.get("topic_hint") for slot in plan):
@@ -361,11 +408,19 @@ def _process_job(job_id: str):
                     f"Unit {unit} syllabus outline topic headings",
                     unit=unit,
                     top_k=12,
-                    doc_types=["syllabus", "textbook", "notes"],
+                    doc_types=["syllabus"],
                 )
+                if not topic_passages:
+                    topic_passages = rag_service.retrieve(
+                        subject_id,
+                        f"Unit {unit} syllabus outline topic headings",
+                        unit=unit,
+                        top_k=12,
+                        doc_types=["notes"],
+                    )
                 topic_context = rag_service.build_context(topic_passages, max_chars=6000)
                 topics_by_unit[unit] = _extract_topic_candidates(topic_context)
-        _assign_auto_topic_hints(plan, topics_by_unit, previous)
+        _assign_auto_topic_hints(plan, topics_by_unit, historical_questions)
         db.generation_jobs().update_one(
             {"job_id": job_id},
             {"$set": {"plan": plan, "updated_at": db.utcnow()}},
@@ -387,7 +442,7 @@ def _process_job(job_id: str):
             query = f"Unit {slot['unit']} {slot.get('topic_hint', '')} {slot['question_type']} key concepts and definitions"
             passages = rag_service.retrieve(
                 subject_id, query, unit=slot["unit"],
-                doc_types=["syllabus", "textbook", "notes"],
+                doc_types=["syllabus", "textbook", "reference_material", "notes"],
                 top_k=3,
             )
             context = rag_service.build_context(passages, max_chars=1400)
@@ -409,15 +464,19 @@ def _process_job(job_id: str):
                             subject=subject,
                             slot=slot,
                             context=context,
-                            previous_questions=previous + [
+                            previous_questions=[
                                 q["question"] for q in accepted_questions
+                            ],
+                            used_topics=[
+                                q.get("topic", "") for q in accepted_questions
+                                if q.get("topic")
                             ],
                         )
                         if cand:
                             break
                         slot_error = (
-                            "Ollama returned only duplicate candidates after 3 attempts. "
-                            "Specify distinct topics for the selected unit and retry."
+                            "Ollama returned only questions that duplicate this paper after 3 attempts. "
+                            "Choose a different suggested topic or retry the failed slot."
                         )
                         break
                     except Exception as exc:
@@ -517,14 +576,35 @@ def regenerate_single_slot(job_id: str, slot_index: int) -> dict | None:
     slot = plan[slot_index]
     subject_id = job["subject_id"]
     subject = db.subjects().find_one({"_id": ObjectId(subject_id)})
-    previous = _previous_questions(subject_id)
-    previous.extend(
+    if slot.get("topic_hint_source") == "user" and slot.get("topic_hint"):
+        unit_title = next(
+            (
+                item.get("title", "").strip()
+                for item in subject.get("units", [])
+                if isinstance(item, dict)
+                and str(item.get("unit")) == str(slot.get("unit"))
+                and isinstance(item.get("title"), str)
+            ),
+            "",
+        )
+        normalize = lambda value: re.sub(r"[^a-z0-9]+", " ", value.casefold()).strip()
+        if unit_title and normalize(slot["topic_hint"]) == normalize(unit_title):
+            # Older frontend versions submitted the unit title as a topic hint.
+            # Treat that broad label as auto-selected so recovery can rotate topics.
+            slot["topic_hint_source"] = "auto"
+    previous = [
         q["question"] for q in job.get("questions", [])
         if q.get("index") != slot_index and q.get("question")
-    )
+    ]
 
     query = f"Unit {slot['unit']} {slot.get('topic_hint', '')} {slot['question_type']} key concepts"
-    passages = rag_service.retrieve(subject_id, query, unit=slot["unit"], top_k=3)
+    passages = rag_service.retrieve(
+        subject_id,
+        query,
+        unit=slot["unit"],
+        top_k=3,
+        doc_types=["syllabus", "textbook", "reference_material", "notes"],
+    )
     context = rag_service.build_context(passages, max_chars=1400)
 
     cand = generate_unique_question(
@@ -532,6 +612,10 @@ def regenerate_single_slot(job_id: str, slot_index: int) -> dict | None:
         slot=slot,
         context=context,
         previous_questions=previous,
+        used_topics=[
+            q.get("topic", "") for q in job.get("questions", [])
+            if q.get("index") != slot_index and q.get("topic")
+        ],
     )
 
     if not cand:
@@ -550,9 +634,33 @@ def regenerate_single_slot(job_id: str, slot_index: int) -> dict | None:
         "status": "accepted",
     })
 
-    # Update in questions array inside generation_jobs
+    # Replace a question if present, or append it when recovering a failed slot.
+    questions = list(job.get("questions", []))
+    previous_question = next((q for q in questions if q.get("index") == slot_index), None)
+    questions = [q for q in questions if q.get("index") != slot_index]
+    questions.append(cand)
+    questions.sort(key=lambda q: q.get("index", 0))
+    recovered = previous_question is None
+    completed_count = len(questions)
+    failed_count = max(0, int(job.get("failed_count", 0)) - (1 if recovered else 0))
+    status = "completed" if completed_count >= len(plan) else "completed_with_errors"
     db.generation_jobs().update_one(
-        {"job_id": job_id, "questions.index": slot_index},
-        {"$set": {"questions.$": cand, "updated_at": db.utcnow()}}
+        {"job_id": job_id},
+        {
+            "$set": {
+                "questions": questions,
+                "completed_count": completed_count,
+                "failed_count": failed_count,
+                "status": status,
+                "current_stage": "Question paper generation completed successfully."
+                if status == "completed"
+                else "Question paper generation completed with errors.",
+                "updated_at": db.utcnow(),
+            },
+            "$pull": {"errors": {"$regex": rf"^Slot {slot_index + 1} \("}},
+        },
+    )
+    db.generated_questions().update_one(
+        {"generation_id": job_id}, {"$set": {"questions": questions}}
     )
     return cand

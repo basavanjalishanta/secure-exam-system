@@ -27,6 +27,27 @@ api.interceptors.response.use(
 
 export default api;
 
+export function getApiErrorMessage(error: unknown, fallback: string): string {
+  if (!axios.isAxiosError(error)) return fallback;
+  if (!error.response) {
+    return "Cannot reach the server. Please check that the backend is running.";
+  }
+
+  const data: unknown = error.response.data;
+  if (
+    typeof data === "object" &&
+    data !== null &&
+    "error" in data &&
+    typeof data.error === "string"
+  ) {
+    return data.error;
+  }
+  if (error.response.status >= 500) {
+    return `Server error (${error.response.status}). Please try again or check the backend.`;
+  }
+  return fallback;
+}
+
 // ---- typed helpers ----
 export interface User {
   id: string;
@@ -65,6 +86,7 @@ export interface Pattern {
 }
 
 export interface Question {
+  id?: string;
   index?: number;
   section?: string;
   question: string;
@@ -78,15 +100,22 @@ export interface Question {
   sub_part?: string;
   is_or?: boolean;
   bl?: number;
-  co?: number;
-  po?: number;
-  pso?: number;
+  bl_manual?: boolean;
+  co?: number | string;
+  po?: number | string;
+  pso?: number | string;
   source?: string[];
   source_context?: string;
   similarity_score?: number;
   duplicate?: boolean;
   matched_question?: string | null;
   answer?: string;
+  answer_scheme?: {
+    expected_answer: string;
+    points: { point: string; marks: number; partial_credit?: string; alternatives?: string[] }[];
+    total_marks: number;
+  };
+  teacher_scheme?: string;
   answer_support?: number;
   answer_sources?: string[];
 }
@@ -109,4 +138,18 @@ export const authApi = {
     api.post("/auth/register", { name, email, password }),
   me: () => api.get("/auth/me"),
   logout: () => api.post("/auth/logout"),
+};
+
+export const customPatternApi = {
+  list: () => api.get("/pattern/custom"),
+  create: (data: any) => api.post("/pattern/custom", data),
+  get: (id: string) => api.get(`/pattern/custom/${id}`),
+  update: (id: string, data: any) => api.put(`/pattern/custom/${id}`, data),
+  delete: (id: string) => api.delete(`/pattern/custom/${id}`),
+  duplicate: (id: string) => api.post(`/pattern/custom/${id}/duplicate`),
+};
+
+export const paperApi = {
+  generateAnswerKey: (paperId: string, questions: Question[]) =>
+    api.post(`/papers/${paperId}/answer-key`, { questions }),
 };

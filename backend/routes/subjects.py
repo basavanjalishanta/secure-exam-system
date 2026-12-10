@@ -66,19 +66,56 @@ def create_subject():
 @bp.patch("/<subject_id>")
 @lecturer_required
 def update_subject(subject_id):
+    if not ObjectId.is_valid(subject_id):
+        return jsonify({"error": "not found"}), 404
+    subject_object_id = ObjectId(subject_id)
+    subject = db.subjects().find_one({"_id": subject_object_id})
+    if not subject:
+        return jsonify({"error": "not found"}), 404
+
     data = request.get_json(force=True) or {}
     update = {}
-    for f in ("name", "semester"):
-        if f in data:
-            update[f] = data[f]
+    if "name" in data:
+        name = data.get("name")
+        if not isinstance(name, str) or not name.strip():
+            return jsonify({"error": "name is required"}), 400
+        update["name"] = name.strip()
+    if "code" in data:
+        code = data.get("code")
+        if not isinstance(code, str) or not code.strip():
+            return jsonify({"error": "code is required"}), 400
+        code = code.strip().upper()
+        duplicate = db.subjects().find_one({"code": code, "_id": {"$ne": subject_object_id}})
+        if duplicate:
+            return jsonify({"error": "Subject code already exists"}), 409
+        update["code"] = code
+    if "semester" in data:
+        try:
+            semester = int(data["semester"])
+        except (TypeError, ValueError):
+            return jsonify({"error": "semester must be between 1 and 10"}), 400
+        if not 1 <= semester <= 10:
+            return jsonify({"error": "semester must be between 1 and 10"}), 400
+        update["semester"] = semester
     if "units" in data:
+        if not isinstance(data["units"], list):
+            return jsonify({"error": "units must be a list"}), 400
         update["units"] = [
             {"unit": int(u.get("unit")), "title": u.get("title", "")} if isinstance(u, dict)
             else {"unit": int(u), "title": ""}
             for u in data["units"]
         ]
-    db.subjects().update_one({"_id": ObjectId(subject_id)}, {"$set": update})
-    return jsonify({"subject": jsonify_doc(db.subjects().find_one({"_id": ObjectId(subject_id)}))})
+    if not update:
+        return jsonify({"error": "No subject changes were provided"}), 400
+
+    db.subjects().update_one({"_id": subject_object_id}, {"$set": update})
+    updated = db.subjects().find_one({"_id": subject_object_id})
+    log_action(
+        "UPDATE_SUBJECT",
+        subject_id=subject_id,
+        changed_fields=sorted(update.keys()),
+    )
+    return jsonify({"subject": jsonify_doc(updated)})
 
 
 @bp.delete("/<subject_id>")

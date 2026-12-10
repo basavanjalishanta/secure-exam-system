@@ -67,11 +67,36 @@ def _normalize_bloom(value: Any, fallback: str) -> tuple[str, int]:
         text = str(value).strip()
         for level, number in _BLOOM_LEVELS.items():
             if text.casefold() == level.casefold():
+                if number > 3:
+                    return "Apply", 3
                 return level, number
         number = _coerce_int(text, 0)
         if number in _BLOOM_LEVELS.values():
+            if number > 3:
+                return "Apply", 3
             return next(level for level, level_number in _BLOOM_LEVELS.items() if level_number == number), number
+    if _BLOOM_LEVELS[fallback_level] > 3:
+        return "Apply", 3
     return fallback_level, _BLOOM_LEVELS[fallback_level]
+
+
+def infer_bloom_level(question: str, fallback: Any = "Understand") -> tuple[str, int]:
+    """Infer a question's cognitive level, capped at Apply (BL 3)."""
+    text = re.sub(r"^\s*(?:q\s*)?\d+[.)]?\s*", "", str(question or "")).strip().casefold()
+    if re.match(r"^(?:what is|define|list|name|state|identify|recall|enumerate|label|mention)\b", text):
+        return "Remember", 1
+    # Analyze, evaluate and create verbs are intentionally capped at Apply.
+    if re.search(
+        r"\b(?:apply|implement|solve|calculate|compute|demonstrate|execute|design|develop|"
+        r"construct|formulate|analy[sz]e|compare|differentiate|distinguish|examine|evaluate|"
+        r"justify|assess|critique|create|propose|modify|perform|trace)\b",
+        text,
+    ):
+        return "Apply", 3
+    if re.search(r"\b(?:explain|describe|summari[sz]e|illustrate|interpret|discuss|outline|how does|why does)\b", text):
+        return "Understand", 2
+    label, level = _normalize_bloom(fallback, "Understand")
+    return label, min(3, level)
 
 SYSTEM_PROMPT = (
     "You are an expert examination question-paper setter for an accredited engineering university. "
@@ -79,6 +104,7 @@ SYSTEM_PROMPT = (
     "Rules:\n"
     "1. Generate questions strictly from the provided context. Never invent syllabus topics.\n"
     "2. Respect the requested unit, marks, difficulty, and Bloom's taxonomy level.\n"
+    "2a. Never assign a Bloom level above 3 (Apply), even if the request or source asks for a higher level.\n"
     "3. Avoid questions that duplicate the listed previous questions. Do not paraphrase one by changing only the verb.\n"
     "4. Make each question academically rigorous, clear, and unambiguous.\n"
     "5. Avoid generic filler such as 'based on the studied material'; name the specific syllabus concept.\n"
@@ -87,12 +113,12 @@ SYSTEM_PROMPT = (
 )
 
 ANSWER_SYSTEM_PROMPT = (
-    "You are an expert university examiner writing a model answer and marking guide. "
+    "You are an expert university examiner preparing a concise official evaluation scheme. "
     "Answer the supplied question exactly; do not generate or substitute questions. "
-    "Use the supplied syllabus excerpts as the primary source, include the detail justified by the marks, "
-    "and do not invent facts, examples, or source citations. "
-    "If the supplied excerpts do not support a required detail, state that limitation clearly. "
-    "Return only valid JSON matching the requested schema."
+    "Scale length to marks: 2 marks means 2-4 essentials, 5 marks a definition and key explained points, "
+    "10 marks a concise structured answer. Every criterion has marks and allocations total exactly max_marks. "
+    "Include partial-credit guidance and acceptable alternate wording. When teacher_scheme is present, it is authoritative: "
+    "do not add criteria that contradict it. Use supplied course excerpts as the factual source. Return only valid JSON."
 )
 
 LESSON_PLAN_SYSTEM_PROMPT = (
@@ -100,6 +126,7 @@ LESSON_PLAN_SYSTEM_PROMPT = (
     "Based on the uploaded syllabus, generate a structured outcome-based course plan. "
     "Follow Outcome-Based Education (OBE) principles: define Course Objectives, Course Outcomes (CO1-CO5) "
     "mapped to Bloom's taxonomy, Prerequisites, and recommended Textbooks/References. "
+    "Also create two concise, course-specific sample questions for every CO, grounded only in the syllabus. "
     "Return ONLY valid JSON. Every requested list must be a JSON array, never a prose string."
 )
 
@@ -193,7 +220,7 @@ class MockProvider(AIProvider):
         if spec.get("task") == "questions":
             return {"questions": self._questions(spec)}
         if spec.get("task") == "answer":
-            return {"answer": self._answer(spec)}
+            return self._answer(spec)
         if spec.get("task") == "lesson_plan":
             return self._lesson_plan(spec)
         return {}
@@ -251,23 +278,20 @@ class MockProvider(AIProvider):
         sentences = _key_sentences(spec["context"], limit=8)
         marks = spec["marks"]
         topic = spec.get("topic", "the concept")
-        if marks <= 4:
-            pts = sentences[:3] or [f"Core definition and significance of {topic}."]
-            return "\n".join(f"• {s}" for s in pts)
-        if marks <= 6:
-            body = " ".join(sentences[:5])
-            return (
-                f"1. Definition & Core Concept:\n{sentences[0] if sentences else topic}\n\n"
-                f"2. Explanation:\n{body}\n\n"
-                f"3. Example / Implementation:\nRefer to the standard syntax and worked implementation for {topic}."
-            )
-        body = " ".join(sentences[:8])
-        return (
-            f"1. Theoretical Overview:\n{topic} is an essential component. {sentences[0] if sentences else ''}\n\n"
-            f"2. Detailed Discussion & Algorithm/Architecture:\n{body}\n\n"
-            f"3. Practical Working & Trace:\nRefer to standard test trace and diagrams provided in the textbook excerpts.\n\n"
-            f"4. Conclusion & Key Takeaways:\nSummary of time/space considerations and application areas."
-        )
+        teacher_scheme = spec.get("teacher_scheme", "")
+        points = ([line.strip(" -*\t") for line in teacher_scheme.splitlines() if line.strip()]
+                  if teacher_scheme else [])
+        if not points:
+            limit = min(len(sentences), 4 if marks <= 2 else 6 if marks <= 5 else 8)
+            points = sentences[:limit]
+        if not points:
+            points = [f"State the core concept of {topic} accurately and address the question."]
+        cents = round(marks * 100)
+        base, remainder = divmod(cents, len(points))
+        criteria = [{"point": point, "marks": (base + (1 if i < remainder else 0)) / 100,
+                     "partial_credit": "Award proportionally for a technically correct partial explanation.",
+                     "alternatives": []} for i, point in enumerate(points)]
+        return {"expected_answer": " ".join(points), "points": criteria}
 
     def _lesson_plan(self, spec):
         subject_name = spec.get("subject_name", "Engineering Subject")
@@ -295,6 +319,13 @@ class MockProvider(AIProvider):
             "references": [
                 {"title": f"Advanced {subject_name} and Applications", "author": "Reference Author", "edition": "3rd Edition", "publisher": "McGraw-Hill"},
             ],
+            "sample_questions": [
+                {"co": f"CO{i}", "questions": [
+                    f"How would you apply the CO{i} concepts in {subject_name} to solve a practical problem?",
+                    f"Explain a suitable {subject_name} example that demonstrates the CO{i} outcome.",
+                ]}
+                for i in range(1, 6)
+            ],
         }
 
 
@@ -319,6 +350,7 @@ def generate_questions(*, subject: dict, unit: int, topic_hint: str, count: int,
                        difficulty: str, bloom: str, qtype: str, context: str,
                        previous_questions: list[str], variation_instruction: str = "") -> list[dict]:
     """Generates examination questions aligned strictly to syllabus context."""
+    bloom, _ = _normalize_bloom(bloom, "Understand")
     user = json.dumps(
         {
             "task": "questions",
@@ -341,9 +373,9 @@ def generate_questions(*, subject: dict, unit: int, topic_hint: str, count: int,
                         "topic": "string",
                         "marks": "int",
                         "difficulty": "Easy|Medium|Hard",
-                        "bloom_level": "Remember|Understand|Apply|Analyze|Evaluate|Create",
+                        "bloom_level": "Remember|Understand|Apply",
                         "type": "Theory|Numerical|Analytical|Application",
-                        "bl": "int (1-6 for Bloom level)",
+                        "bl": "int (1-3 for Bloom level)",
                         "co": "int (1-5 for Course Outcome)",
                         "po": "int (e.g. 3)",
                         "pso": "int (e.g. 2)",
@@ -381,7 +413,9 @@ def generate_questions(*, subject: dict, unit: int, topic_hint: str, count: int,
         if not q_text:
             continue
 
-        q_bloom, bl_val = _normalize_bloom(q.get("bloom_level") or q.get("bl"), bloom)
+        q_bloom, bl_val = infer_bloom_level(
+            q_text, q.get("bloom_level") or q.get("bl") or bloom
+        )
 
         norm.append(
             {
@@ -407,48 +441,86 @@ def generate_questions(*, subject: dict, unit: int, topic_hint: str, count: int,
     return valid
 
 
-def generate_answer(*, question: dict, context: str) -> str:
-    """Generates an answer key with depth scaled according to question marks.
-
-    Uses the shared JSON response path so Ollama and mock outputs are normalized consistently.
-    """
+def generate_answer(*, question: dict, context: str, teacher_scheme: str = "") -> dict:
+    """Generate a concise model answer and a validated point-wise marking scheme."""
     question_text = question.get("question")
     if not isinstance(question_text, str) or not question_text.strip():
         raise AIProviderError("The question is empty or invalid.")
+    try:
+        marks = round(float(question.get("marks", 6)), 2)
+    except (TypeError, ValueError):
+        marks = 6.0
+    if not 0 < marks <= 100:
+        raise AIProviderError("Maximum marks must be greater than 0 and at most 100.")
 
-    marks = _coerce_int(question.get("marks"), 6)
-    if marks <= 3:
-        depth = "Write a concise answer in 2-4 sentences covering definition and key points."
-    elif marks <= 6:
-        depth = "Write a structured answer with: 1) Definition, 2) Explanation, 3) Example. Around 150-200 words."
+    if marks <= 2:
+        depth = "Provide 2-4 essential evaluation points, in concise phrases."
+    elif marks <= 5:
+        depth = "Provide a definition and concise explanations of the essential concepts."
     else:
-        depth = (
-            "Write a detailed answer covering: 1) Definition, 2) Explanation, "
-            "3) Algorithm or Steps, 4) Example with trace, 5) Time/Space complexity. Around 300 words."
-        )
-
+        depth = "Use concise introduction, essential explained points, and a conclusion where appropriate."
     provider = get_provider()
-    answer_max_tokens = 400 if marks <= 3 else (700 if marks <= 6 else 1000)
-
-    user_json = json.dumps(
-        {
-            "task": "answer",
-            "question": question_text.strip(),
-            "topic": question.get("topic"),
-            "marks": marks,
-            "context": context[:1800],
-            "instructions": depth,
-            "output_schema": {"answer": "string"},
-        }
-    )
-    result = provider.complete_json(ANSWER_SYSTEM_PROMPT, user_json, max_tokens=answer_max_tokens)
-    answer_value = result.get("answer") or result.get("text") if isinstance(result, dict) else result
-    if not isinstance(answer_value, str):
+    token_limit = 450 if marks <= 2 else 650 if marks <= 5 else 900
+    user_json = json.dumps({
+        "task": "answer", "question": question_text.strip(), "subject": question.get("subject"),
+        "topic": question.get("topic"),
+        "marks": marks, "max_marks": marks, "teacher_scheme": teacher_scheme.strip(),
+        "context": context[:2500], "instructions": depth,
+        "output_schema": {"expected_answer": "concise string", "points": [
+            {"point": "criterion", "marks": "number", "partial_credit": "guidance",
+             "alternatives": ["acceptable equivalent wording"]}]},
+    })
+    result = provider.complete_json(ANSWER_SYSTEM_PROMPT, user_json, max_tokens=token_limit)
+    if not isinstance(result, dict):
         raise AIProviderError(f"{provider.name} returned an invalid answer format. Please retry generation.")
-    answer = _clean_text(answer_value)
-    if not answer:
-        raise AIProviderError(f"{provider.name} did not return an answer. Please retry generation.")
-    return answer
+    raw_points = result.get("points") or result.get("criteria") or []
+    points = []
+    if isinstance(raw_points, list):
+        for item in raw_points:
+            if isinstance(item, str):
+                item = {"point": item}
+            if not isinstance(item, dict):
+                continue
+            text = item.get("point") or item.get("criterion") or item.get("expected_point")
+            if not isinstance(text, str) or not text.strip():
+                continue
+            try:
+                allocation = max(0.0, float(item.get("marks", item.get("mark", 0))))
+            except (TypeError, ValueError):
+                allocation = 0.0
+            alternatives = item.get("alternatives", item.get("acceptable_alternatives", []))
+            points.append({"point": _clean_text(text), "marks": allocation,
+                           "partial_credit": _clean_text(str(item.get("partial_credit") or "Award proportionally for a technically correct partial response.")),
+                           "alternatives": [str(v).strip() for v in alternatives if str(v).strip()] if isinstance(alternatives, list) else []})
+    if not points:
+        legacy = result.get("expected_answer") or result.get("answer") or result.get("text")
+        if isinstance(legacy, str) and legacy.strip():
+            lines = [line.strip(" -*\t") for line in legacy.splitlines() if line.strip()]
+            points = [{"point": line, "marks": 0.0, "partial_credit": "Award proportionally for a technically correct partial response.", "alternatives": []} for line in lines]
+    if not points:
+        raise AIProviderError(f"{provider.name} returned no answer criteria. Please retry generation.")
+
+    # Normalize model allocations to exact hundredths, assigning any rounding remainder
+    # to the final criterion so the scheme always totals the question's maximum marks.
+    target_cents = round(marks * 100)
+    weights = [point["marks"] for point in points]
+    weight_total = sum(weights)
+    if weight_total <= 0:
+        weights = [1.0] * len(points)
+        weight_total = float(len(points))
+    allocated = 0
+    for index, point in enumerate(points):
+        if index == len(points) - 1:
+            cents = target_cents - allocated
+        else:
+            cents = round(target_cents * weights[index] / weight_total)
+            cents = max(0, min(cents, target_cents - allocated))
+        point["marks"] = cents / 100
+        allocated += cents
+    answer = result.get("expected_answer")
+    if not isinstance(answer, str) or not answer.strip():
+        answer = " ".join(point["point"] for point in points)
+    return {"expected_answer": _clean_text(answer), "points": points, "total_marks": marks}
 
 
 def generate_lesson_plan_ai(*, subject: dict, syllabus_text: str) -> dict:
@@ -468,17 +540,21 @@ def generate_lesson_plan_ai(*, subject: dict, syllabus_text: str) -> dict:
                 ],
                 "textbooks": [{"title": "string", "author": "string", "edition": "string", "publisher": "string"}],
                 "references": [{"title": "string", "author": "string", "edition": "string", "publisher": "string"}],
+                "sample_questions": [
+                    {"co": "CO1", "questions": ["two concise syllabus-grounded questions"]}
+                ],
             },
             "constraints": [
                 "Return exactly 5 course outcomes, one for each of CO1 through CO5.",
                 "Return exactly 3 objectives; keep each objective and outcome concise and grounded in the syllabus.",
+                "Return exactly 2 unique sample questions for each CO1 through CO5; do not repeat questions.",
                 "Return all fields in the exact JSON types shown in output_schema.",
             ],
         }
     )
 
     provider = get_provider()
-    result = provider.complete_json(LESSON_PLAN_SYSTEM_PROMPT, user, max_tokens=700)
+    result = provider.complete_json(LESSON_PLAN_SYSTEM_PROMPT, user, max_tokens=1400)
 
     if isinstance(result, dict) and "course_outcomes" in result:
         return result
@@ -546,9 +622,10 @@ def _parse_mock_user(user: str) -> dict:
         }
     return {
         "task": "answer",
-        "marks": int(data.get("marks", 6)),
+        "marks": float(data.get("marks", 6)),
         "topic": data.get("topic", "the concept"),
         "context": data.get("context", ""),
+        "teacher_scheme": data.get("teacher_scheme", ""),
     }
 
 

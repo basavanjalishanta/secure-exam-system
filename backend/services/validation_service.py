@@ -145,19 +145,17 @@ def validate_paper(*, subject: dict, pattern: dict, questions: list[dict],
                                   f"(score {p['score']})",
                        "question_index": p["b"] - 1})
 
-    # 8. also check against the historical question bank
+    # Historical repeats are allowed; report them without blocking this paper.
     bank_dups = []
     for i, q in enumerate(questions):
         is_dup, score, matched = rag_service.is_duplicate(str(subject["_id"]), q.get("question", ""))
         if is_dup:
             bank_dups.append({"question_index": i, "score": score, "matched": matched})
-    checks.append({"check": "No repeats from question bank", "ok": not bank_dups,
-                   "detail": f"{len(bank_dups)} repeats"})
-    for d in bank_dups:
-        errors.append({"type": "duplicate_questions",
-                       "message": f"Question {d['question_index'] + 1} repeats a stored question "
-                                  f"(score {d['score']})",
-                       "question_index": d["question_index"]})
+    checks.append({
+        "check": "Historical question-bank matches (allowed)",
+        "ok": True,
+        "detail": f"{len(bank_dups)} historical matches; only duplicates within this paper are blocked",
+    })
 
     # 9 & 10. AI hallucination / unsupported content
     weak_support = []

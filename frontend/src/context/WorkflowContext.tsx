@@ -8,6 +8,8 @@ interface WorkflowState {
   setPattern: (p: Pattern | null) => void;
   questions: Question[];
   setQuestions: (q: Question[]) => void;
+  paperId: string;
+  setPaperId: (id: string) => void;
   validation: any;
   setValidation: (v: any) => void;
   reset: () => void;
@@ -28,6 +30,7 @@ export function WorkflowProvider({ children }: { children: ReactNode }) {
   const [subjectId, setActiveSubjectId] = useState<string>(saved.subjectId || "");
   const [pattern, setPattern] = useState<Pattern | null>(saved.pattern || null);
   const [questions, setQuestions] = useState<Question[]>(saved.questions || []);
+  const [paperId, setPaperId] = useState<string>(saved.paperId || "");
   const [validation, setValidation] = useState<any>(saved.validation || null);
 
   function setSubjectId(id: string) {
@@ -35,13 +38,14 @@ export function WorkflowProvider({ children }: { children: ReactNode }) {
       setActiveSubjectId(id);
       setPattern(null);
       setQuestions([]);
+      setPaperId("");
       setValidation(null);
     }
   }
 
   useEffect(() => {
-    sessionStorage.setItem(KEY, JSON.stringify({ subjectId, pattern, questions, validation }));
-  }, [subjectId, pattern, questions, validation]);
+    sessionStorage.setItem(KEY, JSON.stringify({ subjectId, pattern, questions, paperId, validation }));
+  }, [subjectId, pattern, questions, paperId, validation]);
 
   return (
     <Ctx.Provider
@@ -52,11 +56,14 @@ export function WorkflowProvider({ children }: { children: ReactNode }) {
         setPattern,
         questions,
         setQuestions,
+        paperId,
+        setPaperId,
         validation,
         setValidation,
         reset: () => {
           setPattern(null);
           setQuestions([]);
+          setPaperId("");
           setValidation(null);
         },
       }}

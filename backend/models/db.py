@@ -77,7 +77,10 @@ def ensure_indexes():
         (users(), [("email", ASCENDING)], {"unique": True}),
         (subjects(), [("code", ASCENDING)], {"unique": True}),
         (documents(), [("subject_id", ASCENDING), ("type", ASCENDING)], {}),
+        (documents(), [("subject_id", ASCENDING), ("unit_number", ASCENDING), ("type", ASCENDING)], {}),
         (chunks(), [("subject_id", ASCENDING)], {}),
+        (chunks(), [("subject_id", ASCENDING), ("unit_number", ASCENDING), ("doc_type", ASCENDING)], {}),
+        (chunks(), [("document_id", ASCENDING)], {}),
         (question_bank(), [("subject_id", ASCENDING), ("unit", ASCENDING)], {}),
         (question_bank(), [("question", TEXT)], {}),
         (question_papers(), [("created_by", ASCENDING)], {}),
@@ -85,6 +88,8 @@ def ensure_indexes():
         (generation_jobs(), [("job_id", ASCENDING)], {"unique": True}),
         (generation_jobs(), [("subject_id", ASCENDING), ("status", ASCENDING)], {}),
         (lesson_plans(), [("subject_id", ASCENDING)], {}),
+        (exam_patterns(), [("created_by", ASCENDING)], {}),
+        (exam_patterns(), [("subject_id", ASCENDING)], {}),
     ]
     for coll, keys, kwargs in indexes:
         try:

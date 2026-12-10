@@ -27,7 +27,7 @@ class TestUniqueQuestionGeneration(unittest.TestCase):
             generation_worker.rag_service,
             "is_duplicate",
             side_effect=[(True, 0.97, "A stored question"), (False, 0.42, None)],
-        ):
+        ) as duplicate_check:
             result = generation_worker.generate_unique_question(
                 subject=self.subject,
                 slot=self.slot,
@@ -47,8 +47,13 @@ class TestUniqueQuestionGeneration(unittest.TestCase):
             generate.call_args_list[1].kwargs["variation_instruction"],
         )
         self.assertIn(
-            "Keep the question focused on 'file handling'",
+            "Focus on the distinct unit concept 'file handling'",
             generate.call_args_list[1].kwargs["variation_instruction"],
+        )
+        self.assertFalse(duplicate_check.call_args_list[0].kwargs["include_question_bank"])
+        self.assertIn(
+            "A previous question",
+            duplicate_check.call_args_list[0].kwargs["extra_pool"],
         )
 
     def test_duplicate_candidates_are_not_returned_after_retries(self):
@@ -66,11 +71,46 @@ class TestUniqueQuestionGeneration(unittest.TestCase):
                 subject=self.subject,
                 slot=self.slot,
                 context="File handling uses streams and buffers.",
-                previous_questions=[],
+                previous_questions=[repeated["question"]],
                 max_attempts=2,
             )
 
         self.assertIsNone(result)
+
+    def test_auto_topic_retry_switches_to_an_unused_unit_concept(self):
+        duplicate = {"question": "Explain a concept already covered in this paper."}
+        unique = {"question": "Describe how machine translation uses token alignment."}
+        slot = {
+            **self.slot,
+            "topic_hint": "Sentiment Analysis",
+            "topic_hint_source": "auto",
+        }
+        with patch.object(
+            generation_worker,
+            "_extract_topic_candidates",
+            return_value=["Sentiment Analysis", "Summarization", "Machine Translation"],
+        ), patch.object(
+            generation_worker.ai_service,
+            "generate_questions",
+            side_effect=[[duplicate], [unique]],
+        ) as generate, patch.object(
+            generation_worker.rag_service,
+            "is_duplicate",
+            side_effect=[(True, 0.94, "An accepted paper question"), (False, 0.31, None)],
+        ):
+            result = generation_worker.generate_unique_question(
+                subject=self.subject,
+                slot=slot,
+                context="Unit concepts include sentiment analysis, summarization, and machine translation.",
+                previous_questions=["Explain summarization for this course."],
+                used_topics=["Summarization"],
+            )
+
+        self.assertEqual(result["question"], unique["question"])
+        self.assertEqual(
+            [call.kwargs["topic_hint"] for call in generate.call_args_list],
+            ["Sentiment Analysis", "Machine Translation"],
+        )
 
     def test_requests_diverse_candidates_and_uses_unit_title(self):
         unique = {"question": "Describe how indexed allocation locates a file block."}

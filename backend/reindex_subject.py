@@ -17,7 +17,8 @@ from config import config
 from models import db
 from services import document_service, rag_service
 
-VALID_TYPES = ["previous_paper", "syllabus", "textbook", "notes"]  # longest-prefix first
+VALID_TYPES = ["previous_paper", "reference_material", "syllabus", "textbook", "notes"]
+UNIT_REQUIRED_TYPES = {"syllabus", "textbook", "reference_material", "notes"}
 
 
 def main(subject_id: str):
@@ -32,11 +33,14 @@ def main(subject_id: str):
         print("no uploaded files found on disk for this subject")
         sys.exit(1)
 
+    existing_docs = {
+        document.get("stored_name"): document
+        for document in db.documents().find({"subject_id": subject_id})
+        if document.get("stored_name")
+    }
     cleared_docs = db.documents().delete_many({"subject_id": subject_id})
     cleared_chunks = db.chunks().delete_many({"subject_id": subject_id})
     print(f"cleared {cleared_docs.deleted_count} documents, {cleared_chunks.deleted_count} chunks")
-
-    unit_nums = [u["unit"] for u in subject.get("units", [])]
 
     for stored_name in sorted(files):
         # stored as: {subject_id}_{type}_{timestamp}_{original filename}
@@ -58,20 +62,37 @@ def main(subject_id: str):
             print(f"SKIP {stored_name}: {exc}")
             continue
         cleaned = document_service.clean_text(text)
+        detected_units = document_service.detect_units(cleaned)
+        existing_doc = existing_docs.get(stored_name)
+        if existing_doc is not None:
+            if "unit_number" in existing_doc:
+                assigned_unit = existing_doc.get("unit_number")
+            else:
+                assigned_unit = existing_doc.get("assigned_unit", existing_doc.get("unit"))
+        else:
+            assigned_unit = document_service.infer_unit_from_filename(original_name)
 
         doc = {
             "subject_id": subject_id,
             "type": doc_type,
+            "document_type": doc_type,
             "filename": original_name,
             "stored_name": stored_name,
             "extracted_text": cleaned,
             "char_count": len(cleaned),
-            "detected_units": document_service.detect_units(cleaned),
+            "detected_units": detected_units,
+            "unit": assigned_unit,
+            "unit_number": assigned_unit,
+            "assigned_unit": assigned_unit,
             "uploaded_by": "reindex-script",
             "created_at": db.utcnow(),
         }
         res = db.documents().insert_one(doc)
-        chunks = document_service.chunk_text(cleaned, unit_nums)
+        chunks = document_service.chunk_text(
+            cleaned,
+            default_unit=assigned_unit,
+            force_unit=assigned_unit if doc_type in UNIT_REQUIRED_TYPES else None,
+        )
         n = rag_service.index_chunks(subject_id, str(res.inserted_id), doc_type, chunks)
         print(f"re-indexed {original_name} ({doc_type}): {n} chunks, {len(cleaned)} chars")
 

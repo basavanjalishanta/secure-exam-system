@@ -7,6 +7,7 @@ import { useWorkflow } from "../context/WorkflowContext";
 
 interface LectureSession {
   sl_no: number;
+  date: string;
   unit: number;
   topic: string;
   methodology: string;
@@ -21,14 +22,17 @@ interface CourseOutcome {
 }
 
 interface LessonPlanData {
-  _id: string;
+  id: string;
   subject_id: string;
   course_title: string;
   course_code: string;
   semester: number;
   section: string;
   academic_year: string;
+  semester_start_date: string;
+  weeks_per_sem: number;
   total_contact_hours: number;
+  tutorial_hours: number;
   l_t_p: string;
   cie_marks: number;
   see_marks: number;
@@ -45,6 +49,8 @@ interface LessonPlanData {
     test_2: string;
     quiz_1: string;
     quiz_2: string;
+    quiz_1_date?: string;
+    quiz_2_date?: string;
   };
   approved: boolean;
   status: string;
@@ -59,15 +65,18 @@ export default function LessonPlan() {
   const [generating, setGenerating] = useState(false);
   const [err, setErr] = useState("");
   const [msg, setMsg] = useState("");
+  const [showPreviewPrompt, setShowPreviewPrompt] = useState(false);
 
   const [meta, setMeta] = useState({
-    academic_year: "2024-25 (Odd)",
+    academic_year: "2026-27 (Odd)",
+    semester_start_date: "2026-09-01",
     section: "CSE 'A'",
     classes_per_week: 3,
     class_duration: "1 Hour",
     weeks_per_sem: 14,
     total_contact_hours: 42,
-    l_t_p: "3-0-0",
+    tutorial_hours: 28,
+    l_t_p: "3-2-0",
     faculty_name: "Dr. A V Krishna Mohan",
     designation: "Assistant Professor",
   });
@@ -78,7 +87,7 @@ export default function LessonPlan() {
       ...meta,
       classes_per_week: classes,
       total_contact_hours: total,
-      l_t_p: `${classes}-0-0`,
+      l_t_p: `${classes}-2-0`,
     });
   }
 
@@ -112,6 +121,9 @@ export default function LessonPlan() {
         setMeta((prev) => ({
           ...prev,
           academic_year: lp.academic_year || prev.academic_year,
+          semester_start_date: lp.semester_start_date || prev.semester_start_date,
+          weeks_per_sem: lp.weeks_per_sem || prev.weeks_per_sem,
+          tutorial_hours: lp.tutorial_hours ?? prev.tutorial_hours,
           section: lp.section || prev.section,
           classes_per_week: lp.classes_per_week || prev.classes_per_week,
           total_contact_hours: lp.total_contact_hours || prev.total_contact_hours,
@@ -138,7 +150,8 @@ export default function LessonPlan() {
         meta,
       });
       setPlan(res.data.lesson_plan);
-      setMsg("Course Lesson Plan generated successfully following NBA/VTU OBE guidelines.");
+      setShowPreviewPrompt(true);
+      setMsg("Draft generated and saved. Preview it to review or edit before exporting the PDF.");
     } catch (e: any) {
       setErr(e.response?.data?.error || "Lesson plan generation failed");
     } finally {
@@ -149,7 +162,7 @@ export default function LessonPlan() {
   async function approvePlan() {
     if (!plan) return;
     try {
-      await api.post(`/lesson-plans/${plan._id}/approve`);
+      await api.post(`/lesson-plans/${plan.id}/approve`);
       setPlan({ ...plan, approved: true, status: "approved" });
       setMsg("Lesson Plan approved by Faculty In-Charge.");
     } catch (e: any) {
@@ -161,7 +174,7 @@ export default function LessonPlan() {
     if (!plan) return;
     try {
       setMsg("Preparing PDF download...");
-      const res = await api.get(`/lesson-plans/${plan._id}/export-pdf`, {
+      const res = await api.get(`/lesson-plans/${plan.id}/export-pdf`, {
         responseType: "blob",
       });
       const blob = new Blob([res.data], { type: "application/pdf" });
@@ -242,6 +255,14 @@ export default function LessonPlan() {
                   />
                 </div>
                 <div>
+                  <label className="label">Teaching Weeks</label>
+                  <input className="input" type="number" min={1} max={30} value={meta.weeks_per_sem}
+                    onChange={(e) => {
+                      const weeks = Number(e.target.value);
+                      setMeta({ ...meta, weeks_per_sem: weeks, total_contact_hours: meta.classes_per_week * weeks });
+                    }} />
+                </div>
+                <div>
                   <label className="label">Total Classes in Semester</label>
                   <input
                     className="input font-bold text-slate-800"
@@ -262,12 +283,22 @@ export default function LessonPlan() {
                   />
                 </div>
                 <div>
+                  <label className="label">Tutorial / Lab Hours</label>
+                  <input className="input" type="number" min={0} value={meta.tutorial_hours}
+                    onChange={(e) => setMeta({ ...meta, tutorial_hours: Number(e.target.value) })} />
+                </div>
+                <div>
                   <label className="label">Academic Year</label>
                   <input
                     className="input"
                     value={meta.academic_year}
                     onChange={(e) => setMeta({ ...meta, academic_year: e.target.value })}
                   />
+                </div>
+                <div>
+                  <label className="label">Semester Start Date</label>
+                  <input className="input" type="date" value={meta.semester_start_date}
+                    onChange={(e) => setMeta({ ...meta, semester_start_date: e.target.value })} />
                 </div>
                 <div>
                   <label className="label">Section</label>
@@ -331,8 +362,8 @@ export default function LessonPlan() {
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
-                  <button className="btn-ghost" onClick={downloadPdf}>
-                    📄 Export Course Plan PDF
+                  <button className="btn-ghost" onClick={() => navigate(`/lesson-plan/preview/${plan.id}`)}>
+                    Preview & Edit Plan
                   </button>
                   {!plan.approved && (
                     <button className="btn-primary" onClick={approvePlan}>
@@ -396,6 +427,24 @@ export default function LessonPlan() {
                         value={meta.l_t_p}
                         onChange={(e) => setMeta({ ...meta, l_t_p: e.target.value })}
                       />
+                    </div>
+                    <div>
+                      <label className="label">Semester Start Date</label>
+                      <input className="input" type="date" value={meta.semester_start_date}
+                        onChange={(e) => setMeta({ ...meta, semester_start_date: e.target.value })} />
+                    </div>
+                    <div>
+                      <label className="label">Teaching Weeks</label>
+                      <input className="input" type="number" min={1} max={30} value={meta.weeks_per_sem}
+                        onChange={(e) => {
+                          const weeks = Number(e.target.value);
+                          setMeta({ ...meta, weeks_per_sem: weeks, total_contact_hours: meta.classes_per_week * weeks });
+                        }} />
+                    </div>
+                    <div>
+                      <label className="label">Tutorial / Lab Hours</label>
+                      <input className="input" type="number" min={0} value={meta.tutorial_hours}
+                        onChange={(e) => setMeta({ ...meta, tutorial_hours: Number(e.target.value) })} />
                     </div>
                   </div>
 
@@ -462,6 +511,7 @@ export default function LessonPlan() {
                     <thead className="bg-slate-100 text-slate-700 uppercase font-semibold">
                       <tr>
                         <th className="p-2.5 w-12 text-center">Sl</th>
+                        <th className="p-2.5 w-28">Date</th>
                         <th className="p-2.5 w-20">Unit</th>
                         <th className="p-2.5">Topic / Subtopic</th>
                         <th className="p-2.5 w-44">Methodology</th>
@@ -472,6 +522,7 @@ export default function LessonPlan() {
                       {plan.lecture_schedule.map((s) => (
                         <tr key={s.sl_no} className="hover:bg-slate-50/80 transition-colors">
                           <td className="p-2.5 text-center font-bold text-slate-500">{s.sl_no}</td>
+                          <td className="p-2.5 text-slate-600">{s.date || "—"}</td>
                           <td className="p-2.5 font-medium text-brand-700">Unit {s.unit}</td>
                           <td className="p-2.5">
                             <input
@@ -492,11 +543,25 @@ export default function LessonPlan() {
                 <div className="p-3 bg-slate-50 rounded-lg border border-slate-200 flex flex-wrap gap-6 text-xs text-slate-700">
                   <div><b>Test 1:</b> {plan.test_schedule.test_1}</div>
                   <div><b>Test 2:</b> {plan.test_schedule.test_2}</div>
-                  <div><b>Quiz 1 & 2:</b> {plan.test_schedule.quiz_1}</div>
+                  <div><b>Quiz 1:</b> {plan.test_schedule.quiz_1}</div>
+                  <div><b>Quiz 2:</b> {plan.test_schedule.quiz_2}</div>
                 </div>
               </div>
             </div>
           )}
+        </div>
+      )}
+
+      {showPreviewPrompt && plan && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4" role="dialog" aria-modal="true" aria-labelledby="preview-prompt-title">
+          <div className="w-full max-w-lg space-y-4 rounded-xl bg-white p-6 shadow-xl">
+            <h2 id="preview-prompt-title" className="text-xl font-semibold text-slate-900">Draft lesson plan generated</h2>
+            <p className="text-sm text-slate-600">Open the separate preview page to review and edit the course plan. Export the PDF after it is ready.</p>
+            <div className="flex flex-wrap justify-end gap-3">
+              <button className="btn-ghost" onClick={() => setShowPreviewPrompt(false)}>Review later</button>
+              <button className="btn-primary" onClick={() => { setShowPreviewPrompt(false); navigate(`/lesson-plan/preview/${plan.id}`); }}>Preview and edit</button>
+            </div>
+          </div>
         </div>
       )}
     </div>

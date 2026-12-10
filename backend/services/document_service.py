@@ -100,6 +100,10 @@ _UNIT_RE = re.compile(
     r"\b(?:unit|module|chapter)\s*[-:]?\s*(\d+|[IVX]+)\b[ \t:.-]*(.{0,80})",
     re.IGNORECASE,
 )
+_FILENAME_UNIT_RE = re.compile(
+    r"(?:^|[^A-Za-z0-9])(?:unit|module)[\s_-]*(\d+|[IVX]+)(?=$|[^A-Za-z0-9])",
+    re.IGNORECASE,
+)
 
 _ROMAN = {"I": 1, "II": 2, "III": 3, "IV": 4, "V": 5, "VI": 6, "VII": 7, "VIII": 8}
 
@@ -123,8 +127,29 @@ def detect_units(text: str) -> list[dict]:
     return [{"unit": u, "title": t} for u, t in sorted(seen.items())]
 
 
+def infer_unit_from_filename(filename: str) -> int | None:
+    match = _FILENAME_UNIT_RE.search(filename)
+    if not match:
+        return None
+    token = match.group(1).upper()
+    return _ROMAN.get(token) or (int(token) if token.isdigit() else None)
+
+
+def infer_document_unit(filename: str, detected_units: list[dict] | None = None) -> int | None:
+    if detected_units and len(detected_units) == 1:
+        unit = detected_units[0].get("unit")
+        if isinstance(unit, int):
+            return unit
+    return infer_unit_from_filename(filename)
+
+
 # ---------------- Chunking ----------------
-def chunk_text(text: str, subject_units: list[int] | None = None) -> list[dict]:
+def chunk_text(
+    text: str,
+    *,
+    default_unit: int | None = None,
+    force_unit: int | None = None,
+) -> list[dict]:
     size = config.CHUNK_SIZE
     overlap = config.CHUNK_OVERLAP
     words = text.split()
@@ -138,13 +163,20 @@ def chunk_text(text: str, subject_units: list[int] | None = None) -> list[dict]:
     while i < len(words):
         window = words[i : i + words_per_chunk]
         chunk_str = " ".join(window)
-        unit = _guess_unit(chunk_str, subject_units)
-        chunks.append({"text": chunk_str, "unit": unit, "index": len(chunks)})
+        unit = force_unit if force_unit is not None else (_guess_unit(chunk_str) or default_unit)
+        chunks.append(
+            {
+                "text": chunk_str,
+                "unit": unit,
+                "unit_number": unit,
+                "index": len(chunks),
+            }
+        )
         i += step
     return chunks
 
 
-def _guess_unit(chunk: str, subject_units: list[int] | None) -> int | None:
+def _guess_unit(chunk: str) -> int | None:
     m = _UNIT_RE.search(chunk)
     if m:
         token = m.group(1).upper()

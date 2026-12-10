@@ -2,6 +2,7 @@ import { FormEvent, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { useAuth } from "../hooks/useAuth";
 import { Alert } from "../components/ui";
+import { getApiErrorMessage } from "../services/api";
 
 export default function Login() {
   const { login, verifyOtp, user } = useAuth();
@@ -22,8 +23,8 @@ export default function Login() {
     try {
       await login(email, password);
       setStep("otp");
-    } catch (err: any) {
-      setError(err.response?.data?.error || "Could not sign in");
+    } catch (err: unknown) {
+      setError(getApiErrorMessage(err, "Could not sign in"));
     } finally {
       setBusy(false);
     }
@@ -36,8 +37,8 @@ export default function Login() {
     try {
       await verifyOtp(email, otp);
       navigate("/dashboard");
-    } catch (err: any) {
-      setError(err.response?.data?.error || "OTP verification failed");
+    } catch (err: unknown) {
+      setError(getApiErrorMessage(err, "OTP verification failed"));
     } finally {
       setBusy(false);
     }

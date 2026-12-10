@@ -5,32 +5,29 @@ from collections import Counter
 # Question lines vary substantially after PDF extraction. In particular, VTU
 # papers often extract as ``01 a) Question text 6`` (with no brackets around
 # the marks) and wrap a single question across several lines.
-_Q_LINE_RE = re.compile(
-    r"^\s*(?:Q(?:uestion)?\.?\s*)?(?P<number>\d{1,2})\s*[.)-]?\s*"
-    r"(?:\(?[a-e]\)?[.)]\s*)?(?P<text>.+?)\s*"
-    r"(?:"
-    r"(?:\[\s*|\(\s*)(?P<bracket_marks>\d{1,2})\s*(?:marks?|m)?\s*(?:\]|\))"
-    r"|\s+(?P<plain_marks>\d{1,2})"
-    r")"
-    r"(?:\s*\[?\s*(?:unit|module)\s*[-:]?\s*\d+\s*\]?)?\s*$",
-    re.IGNORECASE,
-)
 _SECTION_RE = re.compile(r"^\s*(?:section|part)\s*[-:]?\s*([A-D])\b.*$", re.IGNORECASE)
-_UNIT_HINT_RE = re.compile(r"\bunit\s*[-:]?\s*(\d)\b", re.IGNORECASE)
+_UNIT_HINT_RE = re.compile(r"\bunit\s*[-:]?\s*(\d+|[IVX]+)\b", re.IGNORECASE)
+_UNIT_HEADER_RE = re.compile(r"^\s*unit\s*[-:]?\s*(\d+|[IVX]+)\b", re.IGNORECASE)
 _QUESTION_START_RE = re.compile(
-    r"^\s*(?:Q(?:uestion)?\.?\s*)?\d{1,2}\s*[.)-]?\s+(?:\(?[a-e]\)?[.)]\s+)?"
-    r"|^\s*\(?[a-e]\)?[.)]\s+",
+    r"^\s*(?:Q(?:uestion)?\.?\s*)?(?P<number>\d{1,2})\s*"
+    r"(?:(?P<sub>[a-e])\s*[.)]\s*|[.)-]\s*)",
     re.IGNORECASE,
 )
-_QUESTION_NUMBER_RE = re.compile(
-    r"^\s*(?:Q(?:uestion)?\.?\s*)?(\d{1,2})\b",
+_SUBQUESTION_START_RE = re.compile(r"^\s*\(?[a-e]\)?[.)]\s*", re.IGNORECASE)
+_BRACKET_MARK_RE = re.compile(
+    r"\s*[\[(]\s*(\d{1,2})\s*(?:marks?|m)?\s*[\])]\s*$", re.IGNORECASE
+)
+_PLAIN_MARK_RE = re.compile(r"\s+(\d{1,2})\s*$")
+_PACKED_MARK_RE = re.compile(r"\s+(\d{4,6}(?:\s*,\s*\d{1,3}){1,2}|\d{4,6})\s*$")
+_NON_MARK_NUMBER_RE = re.compile(
+    r"\b(?:by|of|to|at|for)\s+\d{1,2}\s*$|\b(?:n|no\.?)\s*[=:]\s*\d{1,2}\s*$",
     re.IGNORECASE,
 )
-_TRAILING_MARK_RE = re.compile(
-    r"(?:[\[(]\s*\d{1,2}\s*(?:marks?|m)?\s*[\])]|\s+\d{1,2})\s*$",
+_NON_QUESTION_LINE_RE = re.compile(
+    r"^\s*(?:BL\s*:|CO\s*:|PO\s*:|PSO\s*:|-\s*\d+\s*-|continued\b)",
     re.IGNORECASE,
 )
-_NON_MARK_NUMBER_RE = re.compile(r"\b(?:by|of|to|at|for)\s+\d{1,2}\s*$", re.IGNORECASE)
+_INSTRUCTIONS_RE = re.compile(r"^\s*(?:note\s*:|instructions?\s*:|answer any\b)", re.IGNORECASE)
 
 _DIFFICULTY_VERBS = {
     "Easy": ["define", "list", "state", "name", "what is", "write short"],
@@ -44,25 +41,53 @@ _TYPE_HINTS = {
 }
 
 
-def analyze_papers(texts: list[str]) -> dict:
+def analyze_papers(texts: list[str | dict]) -> dict:
     """Analyze a list of previous-paper plaintexts -> aggregate statistics."""
     all_questions: list[dict] = []
     section_structures: list[list[dict]] = []
+    paper_results = []
+    parse_notes = []
 
-    for text in texts:
+    for index, item in enumerate(texts):
+        if isinstance(item, dict):
+            text = item.get("text", "")
+            filename = item.get("filename") or f"Paper {index + 1}"
+        else:
+            text = item
+            filename = f"Paper {index + 1}"
         qs, sections = _parse_one(text)
         all_questions.extend(qs)
         if sections:
             section_structures.append(sections)
+        marked = sum(q["marks"] is not None for q in qs)
+        paper_results.append({
+            "filename": filename,
+            "questions_found": len(qs),
+            "questions_with_marks": marked,
+            "questions_without_marks": len(qs) - marked,
+            "questions_with_unit": sum(q["unit"] is not None for q in qs),
+        })
+        if not qs:
+            parse_notes.append(
+                f"{filename}: no numbered questions were recognized; check whether the PDF contains selectable text."
+            )
+        elif marked < len(qs):
+            parse_notes.append(
+                f"{filename}: marks were recognized for {marked} of {len(qs)} questions."
+            )
 
     if not all_questions:
         return {
             "papers_analyzed": len(texts),
             "questions_found": 0,
-            "note": "No parseable question lines found. Provide papers with marks like 'Explain X (6)'.",
+            "questions_with_marks": 0,
+            "questions_with_unit": 0,
+            "papers": paper_results,
+            "parse_notes": parse_notes,
+            "note": "No numbered questions found. Check the paper text or upload a text-based PDF.",
         }
 
-    marks_counter = Counter(q["marks"] for q in all_questions)
+    marks_counter = Counter(q["marks"] for q in all_questions if q["marks"] is not None)
     unit_counter = Counter(q["unit"] for q in all_questions if q["unit"])
     type_counter = Counter(q["type"] for q in all_questions)
     diff_counter = Counter(q["difficulty"] for q in all_questions)
@@ -72,8 +97,8 @@ def analyze_papers(texts: list[str]) -> dict:
         f"unit_{u}": round(100 * c / total_units, 1) for u, c in sorted(unit_counter.items())
     }
 
-    norm = [_normalize_q(q["text"]) for q in all_questions]
-    repeats = [t for t, c in Counter(norm).items() if c > 1]
+    normalized_questions = [_normalize_q(q["text"]) for q in all_questions]
+    repeats = [t for t, c in Counter(normalized_questions).items() if t and c > 1]
     topic_counter = Counter()
     for q in all_questions:
         for kw in _keywords(q["text"]):
@@ -82,6 +107,10 @@ def analyze_papers(texts: list[str]) -> dict:
     return {
         "papers_analyzed": len(texts),
         "questions_found": len(all_questions),
+        "questions_with_marks": sum(q["marks"] is not None for q in all_questions),
+        "questions_with_unit": sum(q["unit"] is not None for q in all_questions),
+        "papers": paper_results,
+        "parse_notes": parse_notes,
         "marks_distribution": {str(k): v for k, v in sorted(marks_counter.items())},
         "question_type_distribution": dict(type_counter),
         "difficulty_distribution": dict(diff_counter),
@@ -97,8 +126,10 @@ def analyze_papers(texts: list[str]) -> dict:
 def _parse_one(text: str):
     questions, sections = [], []
     current_section = None
+    current_unit = None
     current_question_number: str | None = None
     pending: list[str] = []
+    has_outcome_columns = "MBLCOPOPSO" in text.upper()
 
     def flush_pending():
         """Parse one logical question assembled from wrapped PDF lines."""
@@ -107,18 +138,17 @@ def _parse_one(text: str):
             return
         joined = " ".join(pending)
         pending = []
-        qm = _Q_LINE_RE.match(joined)
-        if not qm:
+        qtext, marks = _extract_marks(joined, has_outcome_columns)
+        qtext = re.sub(r"\s+", " ", qtext).strip(" \t:;.-")
+        if len(qtext) < 5:
             return
-        qtext = qm.group("text").strip()
-        marks = int(qm.group("bracket_marks") or qm.group("plain_marks"))
         um = _UNIT_HINT_RE.search(joined)
         questions.append(
             {
                 "text": qtext,
                 "marks": marks,
                 "section": current_section,
-                "unit": int(um.group(1)) if um else _guess_unit(qtext),
+                "unit": _unit_number(um.group(1)) if um else current_unit or _guess_unit(qtext),
                 "difficulty": _classify(qtext, _DIFFICULTY_VERBS, "Medium"),
                 "type": _classify(qtext, _TYPE_HINTS, "Theory"),
             }
@@ -126,8 +156,17 @@ def _parse_one(text: str):
 
     for line in text.splitlines():
         line = line.strip()
+        if not line:
+            continue
+        unit_match = _UNIT_HEADER_RE.match(line)
+        if unit_match:
+            flush_pending()
+            current_unit = _unit_number(unit_match.group(1))
+            current_question_number = None
+            continue
         sm = _SECTION_RE.match(line)
         if sm:
+            flush_pending()
             current_section = sm.group(1).upper()
             mm = re.search(r"(\d{1,2})\s*[x*×]\s*(\d{1,2})", line)
             if mm:
@@ -139,30 +178,67 @@ def _parse_one(text: str):
                         "total": int(mm.group(1)) * int(mm.group(2)),
                     }
                 )
+            current_question_number = None
             continue
-        if _QUESTION_START_RE.match(line):
+        if _NON_QUESTION_LINE_RE.match(line):
+            continue
+        if _INSTRUCTIONS_RE.match(line):
+            continue
+        question_match = _QUESTION_START_RE.match(line)
+        if question_match:
+            question_text = line[question_match.end():]
+            if _INSTRUCTIONS_RE.match(question_text):
+                continue
             flush_pending()
-            number_match = _QUESTION_NUMBER_RE.match(line)
-            if number_match:
-                current_question_number = number_match.group(1)
-                pending = [line]
-            elif current_question_number:
-                # PDF extractors commonly put only the first sub-question's
-                # number on the page: "01 a) ...", then "b) ...", "c) ...".
-                # Reattach that number so every sub-question is parsed.
-                pending = [f"{current_question_number} {line}"]
-            else:
-                pending = [line]
-        elif pending:
+            current_question_number = question_match.group("number")
+            pending = [question_text]
+            continue
+        subquestion_match = _SUBQUESTION_START_RE.match(line)
+        if subquestion_match and current_question_number:
+            flush_pending()
+            pending = [line[subquestion_match.end():]]
+            continue
+        if pending:
             pending.append(line)
-
-        # A trailing mark completes the question. Flushing here prevents
-        # following BL/CO/PO metadata and page footers from being included.
-        if (pending and _TRAILING_MARK_RE.search(line)
-                and not _NON_MARK_NUMBER_RE.search(line)):
-            flush_pending()
     flush_pending()
     return questions, sections
+
+
+def _extract_marks(text: str, has_outcome_columns: bool) -> tuple[str, int | None]:
+    """Remove a trailing marks value, including marks joined to outcome codes."""
+    without_unit = re.sub(
+        r"\s*[\[(]?\s*unit\s*[-:]?\s*(?:\d+|[IVX]+)\s*[\])]?\s*$",
+        "",
+        text,
+        flags=re.IGNORECASE,
+    )
+    bracket_match = _BRACKET_MARK_RE.search(without_unit)
+    if bracket_match:
+        return without_unit[:bracket_match.start()], int(bracket_match.group(1))
+
+    if has_outcome_columns:
+        packed_match = _PACKED_MARK_RE.search(without_unit)
+        if packed_match:
+            raw_value = packed_match.group(1).replace(" ", "")
+            first_value = raw_value.split(",", 1)[0]
+            marks = int(first_value[:2]) if first_value.startswith("10") else int(first_value[0])
+            if 1 <= marks <= 30:
+                return without_unit[:packed_match.start()], marks
+
+    plain_match = _PLAIN_MARK_RE.search(without_unit)
+    if plain_match and not _NON_MARK_NUMBER_RE.search(without_unit):
+        marks = int(plain_match.group(1))
+        if 1 <= marks <= 30:
+            return without_unit[:plain_match.start()], marks
+    return without_unit, None
+
+
+def _unit_number(value: str) -> int | None:
+    token = value.upper()
+    if token in {"I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X"}:
+        return {"I": 1, "II": 2, "III": 3, "IV": 4, "V": 5,
+                "VI": 6, "VII": 7, "VIII": 8, "IX": 9, "X": 10}[token]
+    return int(token) if token.isdigit() else None
 
 
 def _dominant_sections(structures: list[list[dict]]):
@@ -174,12 +250,24 @@ def _dominant_sections(structures: list[list[dict]]):
 
 
 def suggest_pattern(marks_counter: Counter, structures: list[list[dict]]) -> dict:
+    if structures:
+        sec = _dominant_sections(structures)
+        if sec:
+            return {
+                "name": "Derived from previous papers",
+                "sections": sec,
+                "total_marks": sum(s["total"] for s in sec),
+            }
+    if not marks_counter:
+        return default_patterns()[0]
+
     # If dominant marks indicate a 6/6/8 or 4/8/8 or 10/10 structure, suggest VTU pattern
     # e.g., if 6, 8, 10, 4 are most frequent marks
     top_marks = [m for m, _ in marks_counter.most_common(5) if m > 2]
-    # Check total questions found to infer if this was an internal exam (~4-12 questions) or 100-mark semester exam
+    # A small question count alone does not distinguish an internal from a semester paper.
     total_q_count = sum(marks_counter.values())
-    if total_q_count <= 14:
+    observed_marks = sum(mark * count for mark, count in marks_counter.items())
+    if total_q_count <= 14 and observed_marks <= 60:
         # Internal / CIE pattern
         return default_patterns()[3]  # CIE 50 Marks (6+6+8)
 
@@ -192,14 +280,6 @@ def suggest_pattern(marks_counter: Counter, structures: list[list[dict]]) -> dic
         elif 10 in top_marks:
             return default_patterns()[2]  # VTU 10+10
 
-    if structures:
-        sec = _dominant_sections(structures)
-        if sec:
-            return {
-                "name": "Derived from previous papers",
-                "sections": sec,
-                "total_marks": sum(s["total"] for s in sec),
-            }
     # default to VTU standard pattern
     return default_patterns()[0]
 
@@ -455,23 +535,37 @@ def _bloom_for_marks(m):
 def _classify(text: str, table: dict, default: str) -> str:
     low = text.lower()
     for label, hints in table.items():
-        if any(h in low for h in hints):
+        if any(re.search(rf"(?<!\w){re.escape(h)}(?!\w)", low) for h in hints):
             return label
     return default
 
 
 def _guess_unit(text: str):
     m = _UNIT_HINT_RE.search(text)
-    return int(m.group(1)) if m else None
+    return _unit_number(m.group(1)) if m else None
 
 
-_STOP = set("the a an of to in and or is are for with on by as explain describe discuss define "
-            "list state write give differentiate compare what why how".split())
+_STOP = set(
+    "the a an of to in and or is are for with on by as explain describes describe discussed "
+    "discuss define defined list state write give differentiate compare what why how any all "
+    "following using use develop demonstrate illustrate construct identify outline summarize "
+    "briefly example examples suitable neat following six four five two three first second "
+    "different various each key important type types role between statement supporting diagram "
+    "significance analyze analysis derive evaluate prove justify steps involved represent across".split()
+)
 
 
 def _keywords(text: str):
-    words = re.findall(r"[A-Za-z][A-Za-z-]{2,}", text)
-    return [w.lower() for w in words if w.lower() not in _STOP][:6]
+    tokens = list(re.finditer(r"[A-Za-z][A-Za-z-]*", text))
+    words = [token.group().lower() for token in tokens if len(token.group()) > 2]
+    meaningful = [word.lower() for word in words if word.lower() not in _STOP]
+    phrases = [
+        f"{left.group().lower()} {right.group().lower()}"
+        for left, right in zip(tokens, tokens[1:])
+        if text[left.end():right.start()].strip(" ,")
+        == "" and left.group().lower() not in _STOP and right.group().lower() not in _STOP
+    ]
+    return list(dict.fromkeys(phrases or meaningful))[:8]
 
 
 def _normalize_q(text: str) -> str:

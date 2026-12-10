@@ -6,30 +6,32 @@ import { useWorkflow } from "../context/WorkflowContext";
 
 export default function AnswerKey() {
   const navigate = useNavigate();
-  const { subjectId, questions, setQuestions } = useWorkflow();
+  const { subjectId, questions, setQuestions, paperId } = useWorkflow();
   const [busy, setBusy] = useState(false);
+  const [answerPdfBusy, setAnswerPdfBusy] = useState(false);
   const [err, setErr] = useState("");
   const [progress, setProgress] = useState({ done: 0, total: 0 });
+  const [teacherSchemes, setTeacherSchemes] = useState<Record<number, string>>({});
 
   async function generate() {
     setBusy(true);
     setErr("");
     const updated = [...questions];
-    let done = updated.filter((q) => q.answer).length;
+    let done = updated.filter((q) => q.answer && q.answer_scheme).length;
     let currentIndex = 0;
     setProgress({ done, total: updated.length });
 
     try {
       for (let i = 0; i < updated.length; i++) {
         currentIndex = i;
-        if (updated[i].answer) continue;
+        if (updated[i].answer && updated[i].answer_scheme) continue;
 
         const r = await api.post("/answers/generate", {
           subject_id: subjectId,
-          questions: [updated[i]],
+          questions: [{ ...updated[i], teacher_scheme: teacherSchemes[i] || updated[i].teacher_scheme || "" }],
         });
         const answered = r.data.questions?.[0];
-        if (!answered?.answer) {
+        if (!answered?.answer || !answered?.answer_scheme) {
           throw new Error("The server returned no answer.");
         }
 
@@ -46,6 +48,24 @@ export default function AnswerKey() {
     }
   }
 
+  async function createAnswerPdf() {
+    if (!paperId) return;
+    if (questions.some((question) => !question.answer?.trim())) {
+      setErr("Generate answers for every question before creating the answer PDF.");
+      return;
+    }
+    setAnswerPdfBusy(true);
+    setErr("");
+    try {
+      await api.post(`/papers/${paperId}/answer-key`, { questions });
+      navigate(`/papers/${paperId}`);
+    } catch (e: any) {
+      setErr(e.response?.data?.error || "Could not create the answer PDF.");
+    } finally {
+      setAnswerPdfBusy(false);
+    }
+  }
+
   if (questions.length === 0)
     return (
       <div>
@@ -54,13 +74,13 @@ export default function AnswerKey() {
       </div>
     );
 
-  const withAnswers = questions.filter((q) => q.answer).length;
+  const withAnswers = questions.filter((q) => q.answer && q.answer_scheme).length;
 
   return (
     <div>
       <PageHeader
         title="Answer Key"
-        subtitle={`${withAnswers}/${questions.length} answered \u2013 depth scales with marks, sourced from textbook/notes`}
+        subtitle={`${withAnswers}/${questions.length} answered \u2013 sourced from each question’s unit materials`}
         actions={
           <div className="flex gap-2">
             <button
@@ -68,11 +88,20 @@ export default function AnswerKey() {
               disabled={busy || withAnswers === questions.length}
               onClick={generate}
             >
-              {busy ? "Generating..." : "Generate Answers"}
+              {busy ? "Generating..." : withAnswers ? "Generate Answer Schemes" : "Generate Answers"}
             </button>
             <button className="btn-ghost" onClick={() => navigate("/paper")}>
               Create Paper
             </button>
+            {paperId && (
+              <button
+                className="btn-ghost"
+                disabled={busy || answerPdfBusy || withAnswers !== questions.length}
+                onClick={createAnswerPdf}
+              >
+                {answerPdfBusy ? "Creating PDF..." : "Create Answer PDF"}
+              </button>
+            )}
           </div>
         }
       />
@@ -112,14 +141,44 @@ export default function AnswerKey() {
                   <span className="badge bg-slate-50 text-slate-600">{q.bloom_level}</span>
                   <span className="badge bg-slate-50 text-slate-600">{q.difficulty}</span>
                 </div>
+                {busy || !q.answer_scheme ? (
+                  <label className="mt-3 block text-sm text-slate-600">
+                    Teacher evaluation scheme or reference points (optional)
+                    <textarea
+                      className="input mt-1 min-h-20 w-full"
+                      value={teacherSchemes[i] ?? q.teacher_scheme ?? ""}
+                      disabled={busy}
+                      placeholder="Add official criteria or reference points; the generated scheme will prioritize these."
+                      onChange={(event) => setTeacherSchemes((current) => ({ ...current, [i]: event.target.value }))}
+                    />
+                  </label>
+                ) : null}
                 {q.answer ? (
                   <>
+                    <p className="mt-3 text-xs font-semibold uppercase tracking-wide text-slate-500">Expected Answer</p>
                     <pre className="mt-3 whitespace-pre-wrap rounded-lg bg-slate-50 p-3 text-sm text-slate-700 border border-slate-200">
                       {q.answer}
                     </pre>
+                    {q.answer_scheme?.points?.length ? (
+                      <div className="mt-3 rounded-lg border border-slate-200 p-3 text-sm text-slate-700">
+                        <p className="mb-2 font-semibold">Evaluation Scheme</p>
+                        <ol className="list-decimal space-y-2 pl-5">
+                          {q.answer_scheme.points.map((point, pointIndex) => (
+                            <li key={pointIndex}>
+                              {point.point} – {point.marks} {point.marks === 1 ? "mark" : "marks"}
+                              {point.alternatives?.length ? <span className="block text-xs text-slate-500">Accept: {point.alternatives.join("; ")}</span> : null}
+                              {point.partial_credit ? <span className="block text-xs text-slate-500">Partial credit: {point.partial_credit}</span> : null}
+                            </li>
+                          ))}
+                        </ol>
+                        <p className="mt-3 border-t border-slate-200 pt-2 font-semibold">
+                          Total: {q.answer_scheme.points.reduce((sum, point) => sum + point.marks, 0)}/{q.marks} Marks
+                        </p>
+                      </div>
+                    ) : null}
                     <p className="mt-1 text-xs text-slate-400">
                       Support score: {q.answer_support ?? "-"} &middot; Sources:{" "}
-                      {q.answer_sources?.join(", ") || "textbook/syllabus"}
+                      {q.answer_sources?.join(", ") || "unit-specific course materials"}
                     </p>
                   </>
                 ) : (

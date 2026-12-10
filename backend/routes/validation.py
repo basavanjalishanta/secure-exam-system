@@ -3,7 +3,7 @@ from bson import ObjectId
 from flask import Blueprint, jsonify, request
 
 from models import db
-from routes.questions import _generate_for_slot, _previous_questions
+from routes.questions import _generate_for_slot
 from services import validation_service
 from utils.audit import log_action
 from utils.security import lecturer_required
@@ -52,8 +52,11 @@ def auto_fix():
         context_by_index={i: q.get("source_context", "") for i, q in enumerate(questions)},
     )
     bad_indexes = sorted({e["question_index"] for e in validation["errors"] if "question_index" in e})
-    previous = _previous_questions(str(subject["_id"]))
     accepted = [q["question"] for i, q in enumerate(questions) if i not in bad_indexes]
+    accepted_topics = [
+        q["topic"] for i, q in enumerate(questions)
+        if i not in bad_indexes and q.get("topic")
+    ]
 
     fixed = list(questions)
     for idx in bad_indexes:
@@ -66,8 +69,9 @@ def auto_fix():
             "bloom_level": old.get("bloom_level", "Understand"),
             "question_type": old.get("question_type", "Theory"),
             "topic_hint": old.get("topic", ""),
+            "topic_hint_source": "auto",
         }
-        new_q = _generate_for_slot(subject, slot, previous, accepted)
+        new_q = _generate_for_slot(subject, slot, accepted, accepted_topics)
         if new_q:
             new_q["index"] = idx
             fixed[idx] = new_q

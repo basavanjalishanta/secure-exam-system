@@ -45,17 +45,47 @@ def get_by_subject(subject_id):
     return jsonify({"lesson_plan": jsonify_doc(plan)}), 200
 
 
+@bp.get("/<plan_id>")
+@lecturer_required
+def get_plan(plan_id):
+    if not ObjectId.is_valid(plan_id):
+        return jsonify({"error": "Invalid lesson plan id"}), 400
+    plan = db.lesson_plans().find_one({"_id": ObjectId(plan_id)})
+    if not plan:
+        return jsonify({"error": "Lesson plan not found"}), 404
+    plan = lesson_plan_service.enrich_legacy_plan_from_unit_materials(plan)
+    return jsonify({"lesson_plan": jsonify_doc(lesson_plan_service.normalize_lesson_plan_data(plan))}), 200
+
+
 @bp.put("/<plan_id>")
 @lecturer_required
 def update_plan(plan_id):
+    if not ObjectId.is_valid(plan_id):
+        return jsonify({"error": "Invalid lesson plan id"}), 400
     data = request.get_json(force=True) or {}
+    test_schedule = data.get("test_schedule")
+    if isinstance(test_schedule, dict):
+        quiz_1 = str(test_schedule.get("quiz_1", "")).strip()
+        quiz_2 = str(test_schedule.get("quiz_2", "")).strip()
+        if quiz_1 and quiz_2 and quiz_1 == quiz_2:
+            return jsonify({"error": "Quiz 1 and Quiz 2 must have different dates."}), 400
     plan = db.lesson_plans().find_one({"_id": ObjectId(plan_id)})
     if not plan:
         return jsonify({"error": "Lesson plan not found"}), 404
 
-    # Allow editing metadata and lecture schedule
-    allowed = ["faculty_name", "designation", "total_contact_hours", "section", "lecture_schedule",
-               "course_objectives", "prerequisites", "course_outcomes", "textbooks", "references"]
+    # Persist edits made on the preview page while keeping identity, ownership,
+    # approval state and creation metadata controlled by the service.
+    allowed = [
+        "course_title", "course_code", "semester", "academic_year", "semester_start_date", "weeks_per_sem", "classes_per_week",
+        "class_duration", "total_contact_hours", "tutorial_hours", "l_t_p", "cie_marks",
+        "see_marks", "duration_see", "section", "faculty_name", "designation", "department",
+        "institution", "affiliation", "prerequisites", "course_objectives", "course_outcomes",
+        "textbooks", "references", "lecture_schedule", "unit_contents", "test_schedule", "sample_questions",
+        "institution_vision", "department_vision", "institution_missions", "department_missions",
+        "program_educational_objectives", "knowledge_profile", "program_outcomes",
+        "program_specific_outcomes", "co_po_matrix", "assessment_tools", "teaching_methodologies",
+        "ict_tools", "teaching_hours_distribution", "tutorial_lab_components",
+    ]
     update_data = {k: data[k] for k in allowed if k in data}
     update_data["updated_at"] = db.utcnow()
 
@@ -89,6 +119,7 @@ def export_pdf(plan_id):
     if not plan:
         return jsonify({"error": "Lesson plan not found"}), 404
 
+    plan = lesson_plan_service.enrich_legacy_plan_from_unit_materials(plan)
     plan = lesson_plan_service.normalize_lesson_plan_data(plan)
     pdf_bytes = lesson_plan_service.build_lesson_plan_pdf(plan)
     code = plan.get("course_code", "Course")

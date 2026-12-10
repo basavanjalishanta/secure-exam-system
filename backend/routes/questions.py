@@ -23,35 +23,69 @@ def get_latest():
         return jsonify({"questions": job["questions"], "pattern": job.get("pattern")}), 200
     return jsonify({"questions": []}), 200
 
+
+@bp.get("/topics")
+@lecturer_required
+def get_unit_topics():
+    """Return selectable syllabus concepts for one subject unit."""
+    subject_id = request.args.get("subject_id", "")
+    try:
+        unit = int(request.args.get("unit", ""))
+    except (TypeError, ValueError):
+        return jsonify({"error": "unit must be a valid unit number"}), 400
+    if not ObjectId.is_valid(subject_id):
+        return jsonify({"error": "subject not found"}), 404
+    subject = _subject_or_404(subject_id)
+    if not subject or unit not in {
+        int(item["unit"]) for item in subject.get("units", [])
+        if isinstance(item, dict) and str(item.get("unit", "")).isdigit()
+    }:
+        return jsonify({"error": "unit not found for this subject"}), 404
+
+    passages = rag_service.retrieve(
+        subject_id,
+        f"Unit {unit} syllabus outline topics concepts",
+        unit=unit,
+        top_k=12,
+        doc_types=["syllabus"],
+    )
+    if not passages:
+        passages = rag_service.retrieve(
+            subject_id,
+            f"Unit {unit} syllabus outline topics concepts",
+            unit=unit,
+            top_k=12,
+            doc_types=["notes"],
+        )
+    context = rag_service.build_context(passages, max_chars=6000)
+    topics = generation_worker._extract_topic_candidates(context)
+    return jsonify({"unit": unit, "topics": topics[:30]}), 200
+
 CTX_PREVIEW = 700
-_LLM_CTX_CHARS = 1400
+_LLM_CTX_CHARS = 5000
 
 
 def _subject_or_404(subject_id):
     return db.subjects().find_one({"_id": ObjectId(subject_id)}) if subject_id else None
 
 
-def _previous_questions(subject_id: str) -> list[str]:
-    out = []
-    for d in db.documents().find({"subject_id": subject_id, "type": "previous_paper"}):
-        for line in (d.get("extracted_text") or "").splitlines():
-            line = line.strip()
-            if len(line) > 25 and any(v in line.lower() for v in ("explain", "define", "what", "describe", "discuss", "write")):
-                out.append(line)
-    for q in db.question_bank().find({"subject_id": subject_id}, {"question": 1}):
-        out.append(q["question"])
-    return out[:30]
-
-
-def _generate_for_slot(subject, slot, previous, accepted_texts):
+def _generate_for_slot(subject, slot, current_paper_questions, current_paper_topics=None, max_attempts=3):
     query = f"Unit {slot['unit']} {slot.get('topic_hint', '')} {slot['question_type']} key concepts"
-    passages = rag_service.retrieve(str(subject["_id"]), query, unit=slot["unit"], top_k=3)
+    passages = rag_service.retrieve(
+        str(subject["_id"]),
+        query,
+        unit=slot["unit"],
+        top_k=6,
+        doc_types=["syllabus", "textbook", "reference_material", "notes"],
+    )
     context = rag_service.build_context(passages, max_chars=_LLM_CTX_CHARS)
     cand = generation_worker.generate_unique_question(
         subject=subject,
         slot=slot,
         context=context,
-        previous_questions=list(previous) + list(accepted_texts),
+        previous_questions=list(current_paper_questions),
+        max_attempts=max_attempts,
+        used_topics=list(current_paper_topics or []),
     )
     if not cand:
         return None
@@ -81,6 +115,24 @@ def generate():
     if not units:
         available_units = [u["unit"] for u in subject.get("units", [])] or [1, 2, 3, 4, 5]
         units = available_units[:pattern.get("units", len(available_units))]
+    configured_units = {
+        int(item["unit"])
+        for item in subject.get("units", [])
+        if isinstance(item, dict) and item.get("unit") is not None
+    } or {1, 2, 3, 4, 5}
+    if not isinstance(units, list) or not units:
+        return jsonify({"error": "units must be a non-empty list"}), 400
+    if any(
+        isinstance(unit, bool) or (isinstance(unit, float) and not unit.is_integer())
+        for unit in units
+    ):
+        return jsonify({"error": "units must contain configured unit numbers"}), 400
+    try:
+        units = [int(unit) for unit in units]
+    except (TypeError, ValueError):
+        return jsonify({"error": "units must contain configured unit numbers"}), 400
+    if any(unit not in configured_units for unit in units):
+        return jsonify({"error": "units must contain only units configured for this subject"}), 400
     analysis = subject.get("pattern_analysis") or {}
     unit_weights = data.get("unit_weights") or {
         k: v / 100.0 for k, v in analysis.get("unit_distribution_percent", {}).items()
@@ -156,6 +208,7 @@ def regenerate():
         return jsonify({"error": "subject not found"}), 404
 
     q = data.get("question") or {}
+    topic_hint = data.get("topic_hint") or q.get("topic", "")
     slot = {
         "section": q.get("section", "B"),
         "unit": int(q.get("unit", 1)),
@@ -163,23 +216,30 @@ def regenerate():
         "difficulty": q.get("difficulty", "Medium"),
         "bloom_level": q.get("bloom_level", "Understand"),
         "question_type": q.get("question_type", "Theory"),
-        "topic_hint": data.get("topic_hint", q.get("topic", "")),
+        # Unless the lecturer supplies a new topic, release the old hint so the
+        # replacement can select another unused topic from this same unit.
+        "topic_hint": topic_hint if data.get("topic_hint") else "",
+        "topic_hint_source": "user" if data.get("topic_hint") else "auto",
     }
 
     avoid = data.get("existing_questions", [])
     if not isinstance(avoid, list):
         avoid = []
     avoid = [question for question in avoid if isinstance(question, str)]
-    avoid.extend(_previous_questions(str(subject["_id"])))
     if q.get("question"):
         avoid.append(q["question"])
+    current_topics = data.get("existing_topics", [])
+    if not isinstance(current_topics, list):
+        current_topics = []
+    current_topics = [topic for topic in current_topics if isinstance(topic, str)]
+    current_topics = [topic for topic in current_topics if topic.strip().casefold() != str(q.get("topic") or "").strip().casefold()]
 
     try:
-        new_q = _generate_for_slot(subject, slot, avoid, [])
+        new_q = _generate_for_slot(subject, slot, avoid, current_topics, max_attempts=5)
     except ai_service.AIProviderError as exc:
         return jsonify({"error": str(exc)}), 503
     if not new_q:
-        return jsonify({"error": "could not generate a replacement question"}), 502
+        return jsonify({"error": "No sufficiently different replacement was found in this unit. Try again or edit the question manually."}), 502
 
     new_q["index"] = q.get("index")
     new_q["section"] = slot["section"]

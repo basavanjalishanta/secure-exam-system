@@ -58,12 +58,22 @@ Stateless — client discards the token. Audited. → `200`
 ## Documents (👨‍🏫)
 
 ### POST `/documents/upload` — `multipart/form-data`
-Fields: `subject_id`, `type` (`syllabus|textbook|notes|previous_paper`), `file` (`.pdf/.docx/.txt`)
-Extracts text → cleans → chunks → embeds → indexes. → `201 { document }`
+Fields: `subject_id`, `type` (`notes|syllabus|reference_material|textbook|previous_paper`),
+`file` (`.pdf/.docx/.txt`), and `unit_number` for notes, syllabus, and reference
+materials. `unit_number` is optional for previous papers. Unit-scoped uploads attach
+the selected unit to the document and every indexed chunk; text headings and filenames
+do not override the unit selected in the upload form.
 
 ### GET `/documents/:subject_id` → `{ documents:[…] }` (preview only, no full text)
 
-### DELETE `/documents/:document_id` → removes the doc and its chunks
+### PATCH `/documents/:document_id/unit`
+Body: `{ "unit_number": 2 }` assigns a legacy document to a configured subject unit;
+`{ "unit_number": null }` leaves it unassigned. The document and all its chunks are
+updated together. Documents with unknown units remain excluded from unit-specific
+retrieval until assigned.
+
+### DELETE `/documents/:document_id`
+Removes the stored upload, document record, and associated chunks/embeddings.
 
 ---
 
@@ -76,7 +86,12 @@ Built-in patterns: Standard 2/6/10, 10+5+5, 8+6+6, 50-mark internal.
 Body: `{ subject_id }` — analyzes all uploaded `previous_paper` docs.
 → `{ analysis: { papers_analyzed, questions_found, marks_distribution,
 question_type_distribution, difficulty_distribution, unit_distribution_percent,
-frequently_asked_topics, repeated_questions, section_structure, suggested_pattern } }`
+frequently_asked_topics, repeated_questions, section_structure, suggested_pattern,
+questions_with_marks, questions_with_unit, papers, parse_notes } }`
+
+Analysis parses question numbering, units, marks, and section headings from extracted
+paper text locally. `papers` reports per-document extraction counts; `parse_notes`
+flags papers or values that could not be confidently recognized.
 
 ### POST `/pattern/select`
 Body: `{ subject_id, mode: "auto"|"manual", pattern? }`
@@ -98,8 +113,12 @@ Body:
   "bloom_level": "Understand"    // optional override
 }
 ```
-For each pattern slot: RAG retrieval (unit-filtered) → Ollama → structured JSON question →
-duplicate check. This endpoint starts a background job and returns HTTP `202` with
+For each pattern slot: RAG retrieval filtered by exact `subject_id`, `unit_number`,
+and course-material type (notes, syllabus, reference material, or textbook) → Ollama →
+structured JSON question. Duplicate checks reject questions already used in the current
+paper; matches from previous papers or the historical question bank are allowed. When
+an automatically selected topic produces an in-paper duplicate, generation retries with
+an unused topic from the same unit when available. This endpoint starts a background job and returns HTTP `202` with
 `{ job_id, status, message }`. Poll `GET /questions/jobs/:job_id` for progress, results,
 and per-slot errors.
 
@@ -115,7 +134,7 @@ Each question:
 ```
 
 ### POST `/questions/regenerate`
-Body: `{ subject_id, question, existing_questions?:[…], topic_hint? }`
+Body: `{ subject_id, question, existing_questions?:[…], existing_topics?:[…], topic_hint? }`
 → `{ question }` (a fresh non-duplicate question for the same slot)
 Ollama failures return HTTP `503`.
 
@@ -124,8 +143,10 @@ Ollama failures return HTTP `503`.
 ## Answers (👨‍🏫)
 
 ### POST `/answers/generate`
-Body: `{ subject_id, questions:[…] }`
-RAG retrieval from textbook/notes; answer depth scales with marks
+Body: `{ subject_id, questions:[{ question, unit, topic?, marks?, … }] }`
+Each question must include a configured `unit`. RAG retrieval is restricted to that
+exact subject and unit, using textbook, notes, syllabus, or reference material; chunks
+with unknown units are excluded. Answer depth scales with marks
 (2 → key points, 6 → definition+explanation+example, 10 → detailed + diagram note).
 → `{ questions:[… + answer, answer_support, answer_sources] }`
 Ollama failures return HTTP `503`.
@@ -144,8 +165,8 @@ Ollama failures return HTTP `503`.
 ### POST `/validation/validate`
 Body: `{ subject_id, pattern, questions:[…] }`
 Checks: total marks, section structure, unit coverage, marks balance, question format,
-semantic duplicates within the paper, repeats vs question bank, hallucination
-(context-support score), difficulty spread.
+semantic duplicates within the paper, historical question-bank matches (allowed),
+hallucination (context-support score), difficulty spread.
 → `{ validation: { valid, checks:[{check,ok,detail}], errors:[{type,message,question_index?}], summary } }`
 
 ### POST `/validation/fix`

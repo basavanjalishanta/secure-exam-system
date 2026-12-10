@@ -6,7 +6,7 @@ import SubjectPicker from "../components/SubjectPicker";
 import { useWorkflow } from "../context/WorkflowContext";
 
 const DIFFICULTIES = ["", "Easy", "Medium", "Hard"];
-const BLOOMS = ["", "Remember", "Understand", "Apply", "Analyze", "Evaluate", "Create"];
+const BLOOMS = ["", "Remember", "Understand", "Apply"];
 
 interface JobProgress {
   job_id: string;
@@ -17,6 +17,7 @@ interface JobProgress {
   failed_count: number;
   questions: any[];
   errors: string[];
+  plan: any[];
 }
 
 export default function QuestionGeneration() {
@@ -25,12 +26,15 @@ export default function QuestionGeneration() {
   const [subject, setSubject] = useState<Subject | null>(null);
   const [units, setUnits] = useState<number[]>([]);
   const [topicHints, setTopicHints] = useState<Record<number, string>>({});
+  const [topicOptions, setTopicOptions] = useState<Record<number, string[]>>({});
+  const [topicsLoading, setTopicsLoading] = useState(false);
   const [difficulty, setDifficulty] = useState("");
   const [bloom, setBloom] = useState("");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
   const [provider, setProvider] = useState("");
   const [jobProgress, setJobProgress] = useState<JobProgress | null>(null);
+  const [retryingSlot, setRetryingSlot] = useState<number | null>(null);
 
   const pollIntervalRef = useRef<any>(null);
 
@@ -52,14 +56,9 @@ export default function QuestionGeneration() {
 
   function onSubject(s: Subject | null) {
     setSubject(s);
-    setTopicHints(
-      Object.fromEntries(
-        (s?.units || []).map((unit) => [
-          unit.unit,
-          /^unit\s*\d+$/i.test(unit.title.trim()) ? "" : unit.title,
-        ]),
-      ),
-    );
+    // Unit titles are not topic hints. Leave these blank so the backend can
+    // select distinct syllabus concepts for each generated slot.
+    setTopicHints(Object.fromEntries((s?.units || []).map((unit) => [unit.unit, ""])));
     if (s?.selected_pattern) setPattern(s.selected_pattern);
     else setPattern(null);
   }
@@ -72,6 +71,29 @@ export default function QuestionGeneration() {
   }, [subject?.id, pattern?.name, pattern?.units]);
 
   useEffect(() => {
+    if (!subjectId || units.length === 0) {
+      setTopicOptions({});
+      return;
+    }
+    let cancelled = false;
+    setTopicsLoading(true);
+    Promise.all(
+      units.map((unit) =>
+        api.get("/questions/topics", { params: { subject_id: subjectId, unit } })
+          .then((response) => [unit, response.data.topics as string[]] as const)
+          .catch(() => [unit, [] as string[]] as const),
+      ),
+    ).then((results) => {
+      if (!cancelled) setTopicOptions(Object.fromEntries(results));
+    }).finally(() => {
+      if (!cancelled) setTopicsLoading(false);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [subjectId, units.join(",")]);
+
+  useEffect(() => {
     api.get("/health").then((r) => setProvider(r.data.ai_provider)).catch(() => {});
     return () => {
       if (pollIntervalRef.current) clearInterval(pollIntervalRef.current);
@@ -80,6 +102,26 @@ export default function QuestionGeneration() {
 
   function toggleUnit(u: number) {
     setUnits((prev) => (prev.includes(u) ? prev.filter((x) => x !== u) : [...prev, u]));
+  }
+
+  async function retrySlot(slotIndex: number) {
+    if (!jobProgress) return;
+    setRetryingSlot(slotIndex);
+    try {
+      const response = await api.post(`/questions/jobs/${jobProgress.job_id}/regenerate-slot`, {
+        slot_index: slotIndex,
+      });
+      const questions = [
+        ...jobProgress.questions.filter((question) => question.index !== slotIndex),
+        response.data.question,
+      ].sort((a, b) => a.index - b.index);
+      setJobProgress({ ...jobProgress, questions });
+      setQuestions(questions);
+    } catch (error: any) {
+      setErr(error.response?.data?.error || "Could not regenerate this question. Try again.");
+    } finally {
+      setRetryingSlot(null);
+    }
   }
 
   function startPolling(jobId: string) {
@@ -237,6 +279,49 @@ export default function QuestionGeneration() {
                         }))
                       }
                     />
+                    <div className="mt-2 flex flex-wrap gap-2">
+                      {(topicOptions[unit.unit] || []).map((topic) => {
+                        const selected = (topicHints[unit.unit] || "")
+                          .split(",")
+                          .map((value) => value.trim().toLocaleLowerCase())
+                          .includes(topic.toLocaleLowerCase());
+                        return (
+                          <button
+                            key={topic}
+                            type="button"
+                            aria-pressed={selected}
+                            disabled={busy}
+                            onClick={() =>
+                              setTopicHints((current) => {
+                                const values = (current[unit.unit] || "")
+                                  .split(",")
+                                  .map((value) => value.trim())
+                                  .filter(Boolean);
+                                const next = selected
+                                  ? values.filter((value) => value.toLocaleLowerCase() !== topic.toLocaleLowerCase())
+                                  : [...values, topic];
+                                return { ...current, [unit.unit]: next.join(", ") };
+                              })
+                            }
+                            className={`badge border px-2.5 py-1 ${
+                              selected
+                                ? "border-brand-500 bg-brand-50 text-brand-700"
+                                : "border-slate-200 text-slate-600 hover:border-brand-300"
+                            }`}
+                          >
+                            {topic}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    {topicsLoading && !topicOptions[unit.unit]?.length && (
+                      <p className="mt-1 text-xs text-slate-400">Loading syllabus topics...</p>
+                    )}
+                    {!topicsLoading && !topicOptions[unit.unit]?.length && (
+                      <p className="mt-1 text-xs text-slate-400">
+                        No topic suggestions found. Upload syllabus or notes for this unit.
+                      </p>
+                    )}
                   </div>
                 ))}
               <p className="text-xs text-slate-500">
@@ -327,6 +412,18 @@ export default function QuestionGeneration() {
             {err && (
               <div className="space-y-2">
                 <Alert kind="error">{err}</Alert>
+                {jobProgress?.plan?.map((slot, index) =>
+                  jobProgress.questions.some((question) => question.index === index) ? null : (
+                    <button
+                      key={index}
+                      className="btn-secondary mr-2"
+                      disabled={retryingSlot !== null}
+                      onClick={() => retrySlot(index)}
+                    >
+                      {retryingSlot === index ? "Retrying..." : `Retry missing question ${index + 1}`}
+                    </button>
+                  ),
+                )}
                 {jobProgress && jobProgress.questions && jobProgress.questions.length > 0 && (
                   <button
                     className="btn-primary"

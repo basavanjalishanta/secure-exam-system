@@ -13,8 +13,11 @@ NBA / VTU / Siddaganga Institute of Technology curriculum standards:
 from __future__ import annotations
 
 import io
+import math
 import re
+from datetime import date, timedelta
 from typing import Any
+from xml.sax.saxutils import escape
 from bson import ObjectId
 
 from reportlab.lib import colors
@@ -24,6 +27,7 @@ from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.lib.units import cm
 from reportlab.platypus import (
     HRFlowable,
+    PageBreak,
     Paragraph,
     SimpleDocTemplate,
     Spacer,
@@ -55,6 +59,80 @@ DEFAULT_PSOS = [
     ("PSO1", "Computer Based Systems Development"),
     ("PSO2", "Software Development"),
     ("PSO3", "Computer Communications and Applications"),
+]
+
+INSTITUTION_VISION = (
+    "To develop thoughtful and creative young minds in a learning environment of high academic ambience "
+    "by synergising spiritual values and technological competence."
+)
+DEPARTMENT_VISION = (
+    "To work towards the vision of the institution by building a strong teaching and research environment "
+    "that can respond to the challenges of the 21st century."
+)
+INSTITUTION_MISSIONS = [
+    "Develop students through state-of-the-art technologies, managerial competencies, professional ethics and societal commitment.",
+    "Create a research environment that promotes interdisciplinary work for industry and society.",
+    "Collaborate with academic and industry partners to strengthen education, applied research, innovation and entrepreneurship.",
+]
+DEPARTMENT_MISSIONS = [
+    "Prepare students for productive careers through comprehensive Computer Science and Engineering education, technological competence and ethical values.",
+    "Build research capability and problem-solving skills to address industry and societal needs.",
+    "Collaborate with industry and research institutions to develop applied research, innovation and entrepreneurship.",
+]
+DEFAULT_PEOS = [
+    "Pursue successful and ethical careers in software development and related technology fields.",
+    "Work effectively in multidisciplinary and multicultural teams and demonstrate strong communication skills.",
+    "Pursue higher education and successful careers in industry, academia or research.",
+    "Continue lifelong learning and adapt to emerging technologies and entrepreneurial opportunities.",
+]
+DEFAULT_WK_PROFILE = [
+    "WK1: Theory-based understanding of natural sciences and relevant social sciences.",
+    "WK2: Mathematics, numerical and data analysis, statistics, and computing fundamentals.",
+    "WK3: Theory-based engineering fundamentals required by the discipline.",
+    "WK4: Specialist engineering knowledge and current practice frameworks.",
+    "WK5: Resource efficiency, environmental impacts, lifecycle cost and sustainability.",
+    "WK6: Engineering practice and technology in the discipline.",
+    "WK7: Engineering responsibilities to public safety and sustainable development.",
+    "WK8: Research literature, critical thinking and evaluation of emerging issues.",
+    "WK9: Professional ethics, inclusion, diversity and responsible conduct.",
+]
+DEFAULT_PO_DESCRIPTIONS = [
+    ("PO1", "Engineering Knowledge", "Apply mathematics, science, computing and engineering fundamentals to solve complex engineering problems."),
+    ("PO2", "Problem Analysis", "Identify, formulate and analyze complex engineering problems using research literature and evidence."),
+    ("PO3", "Design/Development of Solutions", "Design solutions and systems that address identified needs, safety, lifecycle and societal considerations."),
+    ("PO4", "Conduct Investigations", "Investigate complex problems using research-based knowledge, experiments, analysis and interpretation of data."),
+    ("PO5", "Modern Tool Usage", "Select and use appropriate engineering and IT tools while recognizing their limitations."),
+    ("PO6", "The Engineer and The World", "Evaluate societal, legal, cultural, health, safety and environmental impacts of engineering solutions."),
+    ("PO7", "Ethics", "Apply ethical principles, human values, inclusion and professional responsibilities."),
+    ("PO8", "Individual and Collaborative Team Work", "Function effectively as an individual and as a member or leader of diverse teams."),
+    ("PO9", "Communication", "Communicate effectively through reports, design documentation and presentations."),
+    ("PO10", "Project Management and Finance", "Apply engineering management principles and economic decision-making to projects."),
+    ("PO11", "Life-Long Learning", "Recognize the need and prepare for independent learning and emerging technologies."),
+]
+DEFAULT_PSO_DESCRIPTIONS = [
+    ("PSO1", "Computer Based Systems Development", "Apply computing and systems fundamentals to develop computer-based systems."),
+    ("PSO2", "Software Development", "Specify, design and develop application and system software using appropriate tools and practices."),
+    ("PSO3", "Computer Communications and Internet Applications", "Design network protocols and internet applications using communications and security principles."),
+]
+DEFAULT_ASSESSMENT_TOOLS = [
+    {"name": "Tests", "selected": True},
+    {"name": "Quizzes", "selected": True},
+    {"name": "Tutorial Based Learning", "selected": True},
+    {"name": "Semester End Examination", "selected": True},
+]
+DEFAULT_TEACHING_METHODS = [
+    {"name": "Group Activities", "selected": False},
+    {"name": "Self Learning", "selected": True},
+    {"name": "Assignments", "selected": True},
+    {"name": "PPTs", "selected": True},
+    {"name": "Student Seminars", "selected": False},
+    {"name": "Web Resources", "selected": True},
+    {"name": "Discussion Forum", "selected": False},
+    {"name": "Flipped Classroom", "selected": False},
+    {"name": "Think-Pair-Share", "selected": False},
+    {"name": "Research Based", "selected": False},
+    {"name": "Project Based", "selected": True},
+    {"name": "Chalk and Talk", "selected": True},
 ]
 
 
@@ -148,6 +226,42 @@ def _book_items(value: Any) -> list[dict]:
     return books
 
 
+def _sample_question_items(value: Any, outcomes: list[dict], course_title: str) -> list[dict]:
+    by_co = {}
+    if isinstance(value, list):
+        for item in value:
+            if isinstance(item, dict):
+                code = str(item.get("co") or item.get("code") or "").strip().upper()
+                questions = _text_items(item.get("questions") or item.get("sample_questions"))
+                if code and questions:
+                    by_co[code] = questions
+    result = []
+    for index, outcome in enumerate(outcomes, 1):
+        code = str(outcome.get("co") or f"CO{index}").upper()
+        questions, seen = [], set()
+        for question in by_co.get(code, []):
+            key = re.sub(r"\W+", " ", question).strip().casefold()
+            if key and key not in seen:
+                questions.append(question)
+                seen.add(key)
+            if len(questions) == 2:
+                break
+        outcome_text = outcome.get("text", course_title)
+        fallbacks = [
+            f"How can {outcome_text.rstrip('.')} be applied to solve a relevant {course_title} problem?",
+            f"Describe a practical example that demonstrates {outcome_text.rstrip('.')}.",
+        ]
+        for question in fallbacks:
+            key = re.sub(r"\W+", " ", question).strip().casefold()
+            if len(questions) >= 2:
+                break
+            if key not in seen:
+                questions.append(question)
+                seen.add(key)
+        result.append({"co": code, "questions": questions})
+    return result
+
+
 def normalize_lesson_plan_data(plan: dict) -> dict:
     """Normalize model and previously saved lesson-plan fields for the UI and PDF."""
     normalized = dict(plan)
@@ -171,47 +285,212 @@ def normalize_lesson_plan_data(plan: dict) -> dict:
     normalized["references"] = _book_items(normalized.get("references")) or [
         {"title": f"Reference Manual for {course_title}", "author": "", "edition": "", "publisher": ""}
     ]
+    normalized["sample_questions"] = _sample_question_items(
+        normalized.get("sample_questions"), normalized["course_outcomes"], course_title
+    )
+    if not normalized.get("unit_contents"):
+        by_unit: dict[int, list[str]] = {}
+        for session in normalized.get("lecture_schedule", []):
+            if isinstance(session, dict) and session.get("unit"):
+                by_unit.setdefault(int(session["unit"]), []).append(str(session.get("topic") or ""))
+        normalized["unit_contents"] = [
+            {"unit": unit, "title": f"Unit {unit}", "topics": topics}
+            for unit, topics in sorted(by_unit.items())
+        ]
+    schedule = normalized.get("test_schedule") if isinstance(normalized.get("test_schedule"), dict) else {}
+    if not schedule.get("quiz_1_date") or not schedule.get("quiz_2_date"):
+        generated_schedule = build_test_quiz_schedule(
+            normalized.get("semester_start_date", "2026-09-01"),
+            int(normalized.get("total_contact_hours") or 42),
+            int(normalized.get("classes_per_week") or 3),
+            int(normalized.get("weeks_per_sem") or 14),
+        )
+        schedule = {**schedule, **generated_schedule}
+    normalized["test_schedule"] = schedule
+    # Each unit's merged assessment cell shows its group's quiz date once.
+    normalized_schedule = []
+    assessment_units_seen: set[int] = set()
+    for session in normalized.get("lecture_schedule", []):
+        if not isinstance(session, dict):
+            continue
+        item = dict(session)
+        try:
+            unit = int(item.get("unit", 0))
+        except (TypeError, ValueError):
+            unit = 0
+        if unit in (1, 2, 3, 4):
+            saved_assessment = str(item.get("assessment_tool") or "")
+            if unit not in assessment_units_seen:
+                item["assessment_tool"] = (
+                    format_unit_assessment(unit, schedule)
+                    if not item.get("assessment_tool_manual")
+                    and (not saved_assessment or "ABL" in saved_assessment.upper())
+                    else saved_assessment
+                )
+            else:
+                item["assessment_tool"] = ""
+            assessment_units_seen.add(unit)
+        elif unit > 4:
+            saved_assessment = str(item.get("assessment_tool") or "")
+            item["assessment_tool"] = (
+                "SEE" if not item.get("assessment_tool_manual")
+                and (not saved_assessment or "ABL" in saved_assessment.upper())
+                else saved_assessment
+            )
+        else:
+            item["assessment_tool"] = ""
+        normalized_schedule.append(item)
+    normalized["lecture_schedule"] = normalized_schedule
     return normalized
 
 
-def extract_syllabus_topics(syllabus_text: str, num_units: int = 5) -> dict[int, list[str]]:
-    """Splits syllabus into units and extracts discrete subtopics."""
-    unit_blocks: dict[int, list[str]] = {u: [] for u in range(1, num_units + 1)}
-    
-    # Try finding unit markers like "UNIT 1", "MODULE 1", "CHAPTER 1"
-    parts = re.split(r"(?i)\b(?:unit|module|chapter)\s*[-:]?\s*([1-5]|I|II|III|IV|V)\b", syllabus_text)
-    
-    roman_map = {"i": 1, "ii": 2, "iii": 3, "iv": 4, "v": 5}
-    if len(parts) > 2:
-        for idx in range(1, len(parts), 2):
-            raw_tag = parts[idx].strip().lower()
-            try:
-                u_num = int(raw_tag) if raw_tag.isdigit() else roman_map.get(raw_tag, 1)
-            except ValueError:
-                u_num = 1
-            if 1 <= u_num <= num_units:
-                content = parts[idx + 1] if idx + 1 < len(parts) else ""
-                lines = [ln.strip() for ln in content.splitlines() if len(ln.strip()) > 5]
-                # Split lines by commas, semicolons, or dashes into topic phrases
-                topics = []
-                for ln in lines[:20]:
-                    sub = [s.strip() for s in re.split(r"[,;•\t]+", ln) if len(s.strip()) > 8]
-                    topics.extend(sub)
-                unit_blocks[u_num].extend(topics[:15])
-
-    # Fallback if parsing yielded too few topics
-    for u in range(1, num_units + 1):
-        if len(unit_blocks[u]) < 4:
-            unit_blocks[u] = [
-                f"Unit {u} Core Principles and Foundations",
-                f"Unit {u} Theoretical Framework and Architecture",
-                f"Unit {u} Implementation and Algorithms",
-                f"Unit {u} Practical Operations and Functions",
-                f"Unit {u} Advanced Mechanisms and Use Cases",
-                f"Unit {u} Problem Solving and Applications",
-                f"Unit {u} Analytical Considerations and Review",
+def _outline_topics(text: str, unit_number: int | None = None) -> list[str]:
+    """Read unit outline topics before explanatory text in uploaded material."""
+    if not text:
+        return []
+    normalized = text.replace("\r", "").replace("\f", "\n")
+    if unit_number:
+        unit_markers = list(re.finditer(
+            rf"(?i)\b(?:unit|module|chapter)\s*[-:]?\s*0?{unit_number}\b",
+            normalized,
+        ))
+        usable_markers = []
+        for match in unit_markers:
+            bullet_positions = [
+                position for glyph in ("\ufffd", "\u2022")
+                if (position := normalized.find(glyph, match.end())) >= 0
             ]
+            if bullet_positions and min(bullet_positions) - match.end() >= 8:
+                usable_markers.append(match)
+        if usable_markers:
+            normalized = normalized[usable_markers[-1].end():]
+    normalized = re.split(r"\ufffd|\u2022", normalized, maxsplit=1)[0]
+    normalized = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", normalized)
+    normalized = re.sub(r"(?<=[?.:])(?=[A-Z])", " ", normalized)
+    normalized = re.sub(r"(?i)\bLang\s+Chain\b", "LangChain", normalized)
+    normalized = re.sub(r"(?i)\bLangChaink\s+NN\b", "LangChain kNN", normalized)
+    normalized = re.sub(r"(?i)\bPub\s+Med\b", "PubMed", normalized)
+    normalized = re.sub(r"(?i)(?<=tools)(?=working)", " ", normalized)
+    lines = [re.sub(r"\s+", " ", line).strip(" \t-–—•") for line in normalized.splitlines()]
+    lines = [line for line in lines if 3 <= len(line) <= 100]
+    lines = [line for line in lines if not re.search(
+        r"(?i)dr\.?\s|senior solution architect|ltimindtree|course objectives|course outcomes", line
+    )]
+    connectors = {"of", "for", "to", "with", "and", "in", "the", "by", "from", "on"}
+    continuation_heads = {"generative", "understanding", "introducing", "working", "tokenization", "conditioning"}
+    dangling_title_words = {"large", "language", "prompt", "vector", "effective", "common", "good", "data", "retrieval", "chatbot", "generative"}
+    topics: list[str] = []
+    for line in lines:
+        if topics:
+            previous = topics[-1]
+            last_word = previous.split()[-1].casefold().strip(":")
+            is_continuation = (
+                line[:1].islower()
+                or last_word in connectors
+                or last_word in dangling_title_words
+                or (previous.casefold() in continuation_heads and len(previous.split()) == 1)
+            )
+            if is_continuation and len(previous) + len(line) < 110:
+                topics[-1] = f"{previous} {line}"
+                continue
+        topics.append(line)
+    result, seen = [], set()
+    for topic in topics:
+        topic = re.sub(r"\s+", " ", topic).strip(" ,;:-")
+        key = topic.casefold()
+        if len(topic) >= 4 and key not in seen:
+            result.append(topic)
+            seen.add(key)
+    return result
+
+
+def extract_syllabus_topics(
+    syllabus_text: str,
+    num_units: int = 5,
+    unit_materials: dict[int, str] | None = None,
+    unit_titles: dict[int, str] | None = None,
+) -> dict[int, list[str]]:
+    """Extract actual topics from a syllabus or unit-scoped uploaded materials."""
+    unit_blocks: dict[int, list[str]] = {u: [] for u in range(1, num_units + 1)}
+    roman_map = {"i": 1, "ii": 2, "iii": 3, "iv": 4, "v": 5}
+    marker = re.compile(r"(?i)\b(?:unit|module|chapter)\s*[-:]?\s*([1-5]|I|II|III|IV|V)\b")
+    matches = list(marker.finditer(syllabus_text or ""))
+    for index, match in enumerate(matches):
+        raw_tag = match.group(1).casefold()
+        unit = int(raw_tag) if raw_tag.isdigit() else roman_map.get(raw_tag, 0)
+        if not 1 <= unit <= num_units:
+            continue
+        end = matches[index + 1].start() if index + 1 < len(matches) else len(syllabus_text)
+        unit_blocks[unit].extend(_outline_topics(syllabus_text[match.end():end]))
+
+    for unit in unit_blocks:
+        if not unit_blocks[unit]:
+            unit_blocks[unit] = _outline_topics((unit_materials or {}).get(unit, ""), unit)
+        title = str((unit_titles or {}).get(unit) or "").strip()
+        if not unit_blocks[unit] and title and title.casefold() not in {f"unit {unit}", f"unit-{unit}"}:
+            unit_blocks[unit] = [title]
     return unit_blocks
+
+
+def enrich_legacy_plan_from_unit_materials(plan: dict) -> dict:
+    """Replace old synthetic unit placeholders when a draft lacks saved contents."""
+    if plan.get("unit_contents"):
+        return plan
+    schedule = plan.get("lecture_schedule") or []
+    has_placeholders = any(
+        re.search(r"(?i)Unit\s+\d+\s+(?:Core Principles|Theoretical Framework|Implementation and Algorithms|Practical Operations|Advanced Mechanisms|Problem Solving|Analytical Considerations)", str(row.get("topic", "")))
+        for row in schedule if isinstance(row, dict)
+    )
+    if not has_placeholders:
+        return plan
+    subject_id = str(plan.get("subject_id") or "")
+    try:
+        subject = db.subjects().find_one({"_id": ObjectId(subject_id)}) if ObjectId.is_valid(subject_id) else None
+    except Exception:
+        subject = None
+    if not subject:
+        return plan
+    documents = list(db.documents().find({
+        "subject_id": subject_id,
+        "type": {"$in": ["syllabus", "notes"]},
+    }))
+    syllabus = "\n".join(
+        item.get("extracted_text", "") for item in documents
+        if item.get("type") == "syllabus" and item.get("extracted_text")
+    )
+    materials: dict[int, str] = {}
+    for item in documents:
+        unit = item.get("unit_number")
+        if unit and item.get("extracted_text"):
+            materials[int(unit)] = materials.get(int(unit), "") + "\n" + item["extracted_text"]
+    units = subject.get("units") or [1, 2, 3, 4, 5]
+    titles = {
+        int(item.get("unit", index + 1)): str(item.get("title") or "")
+        for index, item in enumerate(units) if isinstance(item, dict)
+    }
+    topics = extract_syllabus_topics(syllabus, len(units), materials, titles)
+    if any(not values for values in topics.values()):
+        return plan
+    plan = dict(plan)
+    plan["unit_contents"] = [
+        {"unit": unit, "title": titles.get(unit) or f"Unit {unit}", "topics": values}
+        for unit, values in sorted(topics.items())
+    ]
+    refreshed = build_lecture_schedule(
+        topics,
+        total_hours=max(len(schedule), len(topics) * 2),
+        classes_per_week=int(plan.get("classes_per_week") or 3),
+        start_date=plan.get("semester_start_date") or "2026-09-01",
+    )
+    for index, row in enumerate(refreshed):
+        if index < len(schedule):
+            old = schedule[index]
+            if old.get("date"):
+                row["date"] = old["date"]
+            if old.get("methodology"):
+                row["methodology"] = old["methodology"]
+    plan["lecture_schedule"] = refreshed
+    return plan
 
 
 def _classify_topic_weight(topic: str) -> tuple[int, str]:
@@ -247,11 +526,67 @@ def _classify_topic_weight(topic: str) -> tuple[int, str]:
     return 2, "Standard core topic"
 
 
+def _as_date(value: Any, fallback: str = "2026-09-01") -> date:
+    if isinstance(value, date):
+        return value
+    try:
+        return date.fromisoformat(str(value)[:10])
+    except (TypeError, ValueError):
+        raise LessonPlanInputError("Semester start date must use YYYY-MM-DD format.")
+
+
+def build_test_quiz_schedule(
+    start_date: str, total_contact_hours: int, classes_per_week: int, weeks_per_sem: int = 14
+) -> dict:
+    """Place two distinct quiz dates before their corresponding test windows."""
+    start = _as_date(start_date)
+    semester_days = max(28, int(weeks_per_sem or 14) * 7)
+    quiz_1 = start + timedelta(days=max(7, math.ceil(semester_days * 0.30)))
+    quiz_2 = start + timedelta(days=max(14, math.ceil(semester_days * 0.80)))
+    if quiz_2 <= quiz_1 + timedelta(days=2):
+        quiz_2 = quiz_1 + timedelta(days=7)
+
+    test_1_start = quiz_1 + timedelta(days=2)
+    test_1_end = test_1_start + timedelta(days=21)
+    test_2_start = quiz_2 + timedelta(days=2)
+    test_2_end = test_2_start + timedelta(days=14)
+    test_1_end_lecture = max(1, total_contact_hours * 2 // 5)
+    test_2_end_lecture = max(test_1_end_lecture + 1, total_contact_hours * 4 // 5)
+
+    return {
+        "test_1": (
+            f"{test_1_start:%d-%m-%Y} to {test_1_end:%d-%m-%Y}: "
+            f"Units 1 and 2 (Lectures 1 to {test_1_end_lecture})"
+        ),
+        "test_2": (
+            f"{test_2_start:%d-%m-%Y} to {test_2_end:%d-%m-%Y}: "
+            f"Units 3 and 4 (Lectures {test_1_end_lecture + 1} to {test_2_end_lecture})"
+        ),
+        "quiz_1": f"{quiz_1:%d-%m-%Y}",
+        "quiz_2": f"{quiz_2:%d-%m-%Y}",
+        "quiz_1_date": quiz_1.isoformat(),
+        "quiz_2_date": quiz_2.isoformat(),
+    }
+
+
+def format_unit_assessment(unit: int, test_schedule: dict) -> str:
+    """Show each two-unit assessment block once, including its covered syllabus."""
+    quiz_1 = test_schedule.get("quiz_1", "")
+    quiz_2 = test_schedule.get("quiz_2", "")
+    assessments = {
+        1: f"Test-1, Quiz-1 ({quiz_1}) - Units 1-2" if quiz_1 else "Test-1, Quiz-1 - Units 1-2",
+        2: f"Test-1, Quiz-1 ({quiz_1}) - Units 1-2" if quiz_1 else "Test-1, Quiz-1 - Units 1-2",
+        3: f"Test-2, Quiz-2 ({quiz_2}) - Units 3-4" if quiz_2 else "Test-2, Quiz-2 - Units 3-4",
+        4: f"Test-2, Quiz-2 ({quiz_2}) - Units 3-4" if quiz_2 else "Test-2, Quiz-2 - Units 3-4",
+    }
+    return assessments.get(int(unit), "SEE" if int(unit) > 4 else "")
+
+
 def build_lecture_schedule(
     unit_topics: dict[int, list[str]],
     total_hours: int = 42,
     classes_per_week: int = 3,
-    start_date: str = "2024-10-03",
+    start_date: str = "2026-09-01",
 ) -> list[dict]:
     """Distributes discrete topics across exactly total_hours lecture sessions considering topic weight & difficulty.
     
@@ -267,6 +602,23 @@ def build_lecture_schedule(
         raise LessonPlanInputError(
             f"At least {minimum_hours} contact hours are required for {num_units} units."
         )
+
+    first_class = _as_date(start_date)
+    week_day = first_class.weekday() if first_class.weekday() < 5 else 0
+    offsets_by_frequency = {
+        1: [0], 2: [0, 2], 3: [0, 1, 3], 4: [0, 1, 3, 4], 5: [0, 1, 2, 3, 4],
+    }
+    offsets = offsets_by_frequency.get(min(5, max(1, int(classes_per_week))), [0, 1, 3])
+    class_days = {(week_day + offset) % 5 for offset in offsets}
+    next_class = first_class
+
+    def next_class_date() -> str:
+        nonlocal next_class
+        while next_class.weekday() >= 5 or next_class.weekday() not in class_days:
+            next_class += timedelta(days=1)
+        value = next_class.strftime("%d-%m-%Y")
+        next_class += timedelta(days=1)
+        return value
 
     # 1. Weight calculation per unit based on its topics
     unit_weights = {}
@@ -330,16 +682,23 @@ def build_lecture_schedule(
         if len(expanded_unit_sessions) > u_target_hours:
             expanded_unit_sessions = expanded_unit_sessions[:u_target_hours]
 
-        for topic_name, w in expanded_unit_sessions:
+        for topic_index, (topic_name, w) in enumerate(expanded_unit_sessions):
             methodology = "Black-Board / PPTs / Live Coding" if w == 3 else "Black-Board / PPTs"
-            assessment = "CIE, Quiz, Assignment and SEE" if u in (1, 2, 3) else "CIE & SEE"
+            assessment_by_unit = {
+                1: "Test-1, Quiz-1 - Units 1-2",
+                2: "Test-1, Quiz-1 - Units 1-2",
+                3: "Test-2, Quiz-2 - Units 3-4",
+                4: "Test-2, Quiz-2 - Units 3-4",
+            }
+            assessment = assessment_by_unit.get(u, "SEE" if u > 4 else "")
             schedule.append({
                 "sl_no": current_sl,
+                "date": next_class_date(),
                 "unit": u,
                 "topic": topic_name,
                 "weight": "High" if w == 3 else "Medium" if w == 2 else "Foundation",
                 "methodology": methodology,
-                "assessment_tool": assessment,
+                "assessment_tool": assessment if topic_index == 0 else "",
             })
             current_sl += 1
 
@@ -357,30 +716,85 @@ def generate_lesson_plan(subject_id: str, meta: dict | None = None) -> dict:
     if not subject:
         raise ValueError("Subject not found")
 
-    # Fetch uploaded syllabus document text
-    syllabus_doc = db.documents().find_one({"subject_id": subject_id, "type": "syllabus"})
-    syllabus_text = syllabus_doc.get("extracted_text", "") if syllabus_doc else ""
-
+    num_units = len(subject.get("units") or [1, 2, 3, 4, 5])
     classes_per_week = int(meta.get("classes_per_week") or 3)
     total_contact_hours = int(meta.get("total_contact_hours") or (classes_per_week * 14))
-    num_units = len(subject.get("units") or [1, 2, 3, 4, 5])
     minimum_hours = num_units * 2
     if total_contact_hours < minimum_hours:
         raise LessonPlanInputError(
             f"At least {minimum_hours} contact hours are required for {num_units} units."
         )
 
-    # Call AI service to generate OBE components
-    ai_content = ai_service.generate_lesson_plan_ai(subject=subject, syllabus_text=syllabus_text)
+    # Prefer an uploaded syllabus; when one is absent, use the subject's own
+    # unit-scoped syllabus/notes instead of fabricating generic topic labels.
+    course_documents = list(db.documents().find({
+        "subject_id": subject_id,
+        "type": {"$in": ["syllabus", "notes"]},
+    }))
+    syllabus_documents = [item for item in course_documents if item.get("type") == "syllabus"]
+    syllabus_text = "\n".join(
+        item.get("extracted_text", "") for item in syllabus_documents
+        if item.get("extracted_text")
+    )
+    unit_materials: dict[int, str] = {}
+    for document in course_documents:
+        unit = document.get("unit_number")
+        content = document.get("extracted_text", "")
+        if unit and content:
+            unit_materials.setdefault(int(unit), "")
+            unit_materials[int(unit)] += "\n" + content
+    unit_titles = {
+        int(unit.get("unit", index + 1)): str(unit.get("title") or "")
+        for index, unit in enumerate(subject.get("units") or [])
+        if isinstance(unit, dict)
+    }
 
+    semester_start_date = str(meta.get("semester_start_date") or "2026-09-01")
+    weeks_per_sem = int(meta.get("weeks_per_sem") or 14)
+    tutorial_hours = int(meta.get("tutorial_hours", 28))
+    study_hours = int(meta.get("study_hours", 14))
+    test_hours = int(meta.get("test_hours", 3))
+    quiz_hours = int(meta.get("quiz_hours", 1))
+    exam_hours = int(meta.get("exam_hours", 3))
+    term_work_hours = int(meta.get("term_work_hours", 29))
     # L-T-P format reflects classes per week (e.g. 3-0-0 or 4-0-0)
     l_t_p = meta.get("l_t_p") or f"{classes_per_week}-0-0"
 
-    unit_topics = extract_syllabus_topics(syllabus_text, num_units=len(subject.get("units") or [1, 2, 3, 4, 5]))
+    unit_topics = extract_syllabus_topics(
+        syllabus_text,
+        num_units=num_units,
+        unit_materials=unit_materials,
+        unit_titles=unit_titles,
+    )
+    missing_units = [unit for unit, topics in unit_topics.items() if not topics]
+    if missing_units:
+        missing_list = ", ".join(str(unit) for unit in missing_units)
+        raise LessonPlanInputError(
+            f"Course content is missing for Unit(s) {missing_list}. Upload the syllabus or unit-wise notes before generating the plan."
+        )
+    unit_contents = [
+        {
+            "unit": unit,
+            "title": unit_titles.get(unit) or f"Unit {unit}",
+            "topics": topics,
+        }
+        for unit, topics in sorted(unit_topics.items())
+    ]
+
+    # The same extracted unit outline grounds the outcomes if the subject has
+    # no standalone syllabus document.
+    ai_syllabus_text = syllabus_text or "\n".join(
+        f"Unit {unit}: {', '.join(topics)}" for unit, topics in unit_topics.items()
+    )
+    ai_content = ai_service.generate_lesson_plan_ai(subject=subject, syllabus_text=ai_syllabus_text)
     lecture_schedule = build_lecture_schedule(
         unit_topics,
         total_hours=total_contact_hours,
         classes_per_week=classes_per_week,
+        start_date=semester_start_date,
+    )
+    test_schedule = build_test_quiz_schedule(
+        semester_start_date, total_contact_hours, classes_per_week, weeks_per_sem
     )
 
     plan = normalize_lesson_plan_data({
@@ -389,10 +803,13 @@ def generate_lesson_plan(subject_id: str, meta: dict | None = None) -> dict:
         "course_code": subject.get("code"),
         "semester": subject.get("semester", 3),
         "section": meta.get("section", "CSE 'A'"),
-        "academic_year": meta.get("academic_year", "2024-25 (Odd)"),
+        "academic_year": meta.get("academic_year", "2026-27 (Odd)"),
         "classes_per_week": classes_per_week,
+        "weeks_per_sem": weeks_per_sem,
+        "semester_start_date": semester_start_date,
         "class_duration": "1 Hour",
         "total_contact_hours": total_contact_hours,
+        "tutorial_hours": tutorial_hours,
         "l_t_p": l_t_p,
         "cie_marks": meta.get("cie_marks", 50),
         "see_marks": meta.get("see_marks", 50),
@@ -421,6 +838,7 @@ def generate_lesson_plan(subject_id: str, meta: dict | None = None) -> dict:
             {"co": "CO4", "text": "Implement non-linear hierarchical models and examine traversal algorithms.", "bloom": "Analyze", "unit": 4},
             {"co": "CO5", "text": "Evaluate computational solutions and design robust software modules.", "bloom": "Evaluate", "unit": 5},
         ]),
+        "sample_questions": ai_content.get("sample_questions", []),
         "textbooks": ai_content.get("textbooks", [
             {"title": f"Core Concepts in {subject.get('name')}", "author": "Standard Author", "edition": "2nd Edition", "publisher": "Pearson Education"},
         ]),
@@ -438,21 +856,32 @@ def generate_lesson_plan(subject_id: str, meta: dict | None = None) -> dict:
         ],
         "teaching_hours_distribution": {
             "lecture_hours": total_contact_hours,
-            "lab": 0,
-            "study_hr": 14,
-            "test": 3,
-            "quiz": 1,
-            "exam": 3,
-            "self_study": 27,
-            "total": total_contact_hours + 48,
+            "tutorial_lab_hours": tutorial_hours,
+            "study_hr": study_hours,
+            "test": test_hours,
+            "quiz": quiz_hours,
+            "exam": exam_hours,
+            "term_work": term_work_hours,
+            "total": total_contact_hours + tutorial_hours + study_hours + test_hours + quiz_hours + exam_hours + term_work_hours,
         },
         "lecture_schedule": lecture_schedule,
-        "test_schedule": {
-            "test_1": f"Lecture No. 1 to {total_contact_hours * 2 // 5}",
-            "test_2": f"Lecture No. {(total_contact_hours * 2 // 5) + 1} to {total_contact_hours * 4 // 5}",
-            "quiz_1": "One Week before Test 1",
-            "quiz_2": "One Week before Test 2",
-        },
+        "unit_contents": unit_contents,
+        "test_schedule": test_schedule,
+        "institution_vision": INSTITUTION_VISION,
+        "department_vision": DEPARTMENT_VISION,
+        "institution_missions": INSTITUTION_MISSIONS,
+        "department_missions": DEPARTMENT_MISSIONS,
+        "program_educational_objectives": DEFAULT_PEOS,
+        "knowledge_profile": DEFAULT_WK_PROFILE,
+        "program_outcomes": DEFAULT_PO_DESCRIPTIONS,
+        "program_specific_outcomes": DEFAULT_PSO_DESCRIPTIONS,
+        "assessment_tools": DEFAULT_ASSESSMENT_TOOLS,
+        "teaching_methodologies": DEFAULT_TEACHING_METHODS,
+        "tutorial_lab_components": [
+            {"unit": unit, "activity": f"Practice and apply {topic}."}
+            for unit, topics in sorted(unit_topics.items())
+            for topic in topics[:2]
+        ],
         "status": "draft",
         "approved": False,
         "created_at": db.utcnow(),
@@ -474,197 +903,250 @@ def generate_lesson_plan(subject_id: str, meta: dict | None = None) -> dict:
 
 
 def build_lesson_plan_pdf(plan: dict) -> bytes:
-    """Renders the comprehensive institutional Lesson Plan PDF."""
+    """Render an institutional course plan following the supplied SIT template."""
+    plan = normalize_lesson_plan_data(plan)
     buf = io.BytesIO()
     doc = SimpleDocTemplate(
-        buf,
-        pagesize=A4,
-        topMargin=1.2 * cm,
-        bottomMargin=1.2 * cm,
-        leftMargin=1.5 * cm,
-        rightMargin=1.5 * cm,
-        title="Course Plan",
+        buf, pagesize=A4, topMargin=1.2 * cm, bottomMargin=1.2 * cm,
+        leftMargin=1.5 * cm, rightMargin=1.5 * cm, title="Course Plan",
     )
-
     styles = getSampleStyleSheet()
-    title_style = ParagraphStyle("lp_title", parent=styles["Title"], fontSize=14, leading=16, alignment=TA_CENTER)
-    sub_style = ParagraphStyle("lp_sub", parent=styles["Normal"], fontSize=9, leading=11, alignment=TA_CENTER)
-    sec_style = ParagraphStyle("lp_sec", parent=styles["Heading2"], fontSize=11, leading=13, spaceBefore=8, spaceAfter=4)
-    body_style = ParagraphStyle("lp_body", parent=styles["Normal"], fontSize=8.5, leading=11)
-    bold_style = ParagraphStyle("lp_bold", parent=styles["Normal"], fontSize=8.5, leading=11, fontName="Helvetica-Bold")
-    tbl_cell = ParagraphStyle("lp_cell", parent=styles["Normal"], fontSize=8, leading=10)
-    tbl_cell_bold = ParagraphStyle("lp_cell_bold", parent=styles["Normal"], fontSize=8, leading=10, fontName="Helvetica-Bold")
+    title_style = ParagraphStyle("lp_title_ref", parent=styles["Title"], fontSize=13, leading=15, alignment=TA_CENTER, spaceAfter=2)
+    subtitle_style = ParagraphStyle("lp_sub_ref", parent=styles["Normal"], fontSize=8, leading=10, alignment=TA_CENTER)
+    section_style = ParagraphStyle("lp_section_ref", parent=styles["Heading2"], fontSize=10, leading=12, spaceBefore=7, spaceAfter=3)
+    body_style = ParagraphStyle("lp_body_ref", parent=styles["Normal"], fontSize=7.8, leading=10)
+    cell_style = ParagraphStyle("lp_cell_ref", parent=styles["Normal"], fontSize=7, leading=8.5)
+    cell_bold = ParagraphStyle("lp_cell_bold_ref", parent=cell_style, fontName="Helvetica-Bold")
+    small_style = ParagraphStyle("lp_small_ref", parent=styles["Normal"], fontSize=6, leading=7)
 
-    elems = []
+    def p(value, style=body_style):
+        return Paragraph(escape(str(value if value is not None else "")).replace("\n", "<br/>"), style)
 
-    # 1. Institution Header
-    elems.append(Paragraph(f"<b>{plan.get('institution', 'Siddaganga Institute of Technology, Tumakuru')}</b>", title_style))
-    elems.append(Paragraph(plan.get("affiliation", "An autonomous institution affiliated to VTU, Belagavi, Approved by AICTE"), sub_style))
-    elems.append(Paragraph(f"<b>{plan.get('department', 'Department of Computer Science & Engineering')}</b>", sub_style))
-    elems.append(Spacer(1, 4))
-    elems.append(Paragraph(f"<b>Course plan for academic year {plan.get('academic_year', '2024-25')}</b>", title_style))
-    elems.append(Spacer(1, 6))
+    def section(title):
+        return Paragraph(f"<b>{escape(title)}</b>", section_style)
 
-    # 2. Metadata Table
+    def make_table(rows, widths, repeat_rows=1, font_size=7):
+        table = Table(rows, colWidths=widths, repeatRows=repeat_rows, hAlign="LEFT")
+        table.setStyle(TableStyle([
+            ("GRID", (0, 0), (-1, -1), 0.45, colors.grey),
+            ("BACKGROUND", (0, 0), (-1, 0), colors.whitesmoke),
+            ("VALIGN", (0, 0), (-1, -1), "TOP"),
+            ("LEFTPADDING", (0, 0), (-1, -1), 3), ("RIGHTPADDING", (0, 0), (-1, -1), 3),
+            ("TOPPADDING", (0, 0), (-1, -1), 2.5), ("BOTTOMPADDING", (0, 0), (-1, -1), 2.5),
+        ]))
+        return table
+
+    elems = [
+        p(plan.get("institution", "Siddaganga Institute of Technology, Tumakuru"), title_style),
+        p(plan.get("affiliation", "An autonomous institution affiliated to VTU, Belagavi, Approved by AICTE, New Delhi, Accredited by NAAC with A++ grade and ISO 9001:2015 Certified"), subtitle_style),
+        p(plan.get("department", "Department of Computer Science & Engineering"), subtitle_style),
+        Spacer(1, 5),
+        p(f"Course Plan for Academic Year {plan.get('academic_year', '2026-27 (Odd)')}", title_style),
+        Spacer(1, 6),
+    ]
+
+    lecture_hours = plan.get("total_contact_hours", 42)
+    tutorial_hours = plan.get("tutorial_hours", 28)
+    total_hours_text = f"{lecture_hours}+{tutorial_hours}"
     meta_rows = [
-        [
-            Paragraph("<b>COURSE TITLE:</b>", tbl_cell_bold),
-            Paragraph(str(plan.get("course_title", "-")), tbl_cell),
-            Paragraph("<b>COURSE CODE:</b>", tbl_cell_bold),
-            Paragraph(str(plan.get("course_code", "-")), tbl_cell),
-        ],
-        [
-            Paragraph("<b>TOTAL CONTACT HOURS:</b>", tbl_cell_bold),
-            Paragraph(f"{plan.get('total_contact_hours', 42)} Hours ({plan.get('classes_per_week', 3)} classes/week @ 1 hr)", tbl_cell),
-            Paragraph("<b>L-T-P:</b>", tbl_cell_bold),
-            Paragraph(str(plan.get("l_t_p", "3-0-0")), tbl_cell),
-        ],
-        [
-            Paragraph("<b>CIE MARKS:</b>", tbl_cell_bold),
-            Paragraph(str(plan.get("cie_marks", 50)), tbl_cell),
-            Paragraph("<b>SEE MARKS:</b>", tbl_cell_bold),
-            Paragraph(str(plan.get("see_marks", 50)), tbl_cell),
-        ],
-        [
-            Paragraph("<b>SEMESTER & SECTION:</b>", tbl_cell_bold),
-            Paragraph(f"Sem {plan.get('semester', '-')} - {plan.get('section', '-')}", tbl_cell),
-            Paragraph("<b>DURATION OF SEE:</b>", tbl_cell_bold),
-            Paragraph(str(plan.get("duration_see", "3 Hours")), tbl_cell),
-        ],
-        [
-            Paragraph("<b>FACULTY NAME:</b>", tbl_cell_bold),
-            Paragraph(str(plan.get("faculty_name", "-")), tbl_cell),
-            Paragraph("<b>DESIGNATION:</b>", tbl_cell_bold),
-            Paragraph(str(plan.get("designation", "-")), tbl_cell),
-        ],
+        [p("COURSE TITLE", cell_bold), p(plan.get("course_title", "-"), cell_style), p("COURSE CODE", cell_bold), p(plan.get("course_code", "-"), cell_style)],
+        [p("TOTAL CONTACT HOURS", cell_bold), p(total_hours_text, cell_style), p("L-T-P", cell_bold), p(plan.get("l_t_p", "3-2-0"), cell_style)],
+        [p("CIE MARKS", cell_bold), p(plan.get("cie_marks", 50), cell_style), p("SEE MARKS", cell_bold), p(plan.get("see_marks", 50), cell_style)],
+        [p("SEMESTER", cell_bold), p(plan.get("semester", "-"), cell_style), p("SECTION", cell_bold), p(plan.get("section", "-"), cell_style)],
+        [p("FACULTY NAME", cell_bold), p(plan.get("faculty_name", "-"), cell_style), p("DESIGNATION", cell_bold), p(plan.get("designation", "-"), cell_style)],
     ]
-    t_meta = Table(meta_rows, colWidths=[4.2 * cm, 4.8 * cm, 4.0 * cm, 4.8 * cm])
-    t_meta.setStyle(TableStyle([
-        ("GRID", (0, 0), (-1, -1), 0.5, colors.grey),
-        ("BACKGROUND", (0, 0), (0, -1), colors.whitesmoke),
-        ("BACKGROUND", (2, 0), (2, -1), colors.whitesmoke),
-        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-        ("TOPPADDING", (0, 0), (-1, -1), 3),
-        ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
-    ]))
-    elems.append(t_meta)
-    elems.append(Spacer(1, 8))
+    t_meta = make_table(meta_rows, [3.4 * cm, 5.3 * cm, 3.1 * cm, 5.3 * cm], repeat_rows=0)
+    t_meta.setStyle(TableStyle([("BACKGROUND", (0, 0), (0, -1), colors.whitesmoke), ("BACKGROUND", (2, 0), (2, -1), colors.whitesmoke)]))
+    elems.extend([t_meta, Spacer(1, 5), section("PREREQUISITES:")])
+    for index, item in enumerate(plan.get("prerequisites", []), 1):
+        elems.append(p(f"{index}. {item}"))
+    elems.extend([Spacer(1, 3), section("COURSE OBJECTIVES: The course will enable students to:")])
+    for index, item in enumerate(plan.get("course_objectives", []), 1):
+        elems.append(p(f"{index}. {item}"))
 
-    # 3. Prerequisites & Course Objectives
-    elems.append(Paragraph("<b>PREREQUISITES:</b>", sec_style))
-    for p in plan.get("prerequisites", []):
-        elems.append(Paragraph(f"• {p}", body_style))
-    elems.append(Spacer(1, 6))
-
-    elems.append(Paragraph("<b>COURSE OBJECTIVES:</b>", sec_style))
-    for obj in plan.get("course_objectives", []):
-        elems.append(Paragraph(f"• {obj}", body_style))
-    elems.append(Spacer(1, 8))
-
-    # 4. Textbooks & References Table
-    elems.append(Paragraph("<b>TEXTBOOKS & REFERENCES:</b>", sec_style))
-    book_rows = [[Paragraph("<b>Sl.</b>", tbl_cell_bold), Paragraph("<b>Type</b>", tbl_cell_bold), Paragraph("<b>Book Details</b>", tbl_cell_bold)]]
-    idx = 1
-    for b in plan.get("textbooks", []):
-        book_rows.append([
-            Paragraph(str(idx), tbl_cell),
-            Paragraph("Textbook", tbl_cell),
-            Paragraph(f"{b.get('title', '')}, {b.get('edition', '')}, {b.get('author', '')}, {b.get('publisher', '')}", tbl_cell),
+    elems.extend([Spacer(1, 4), section("UNIT-WISE COURSE CONTENTS:")])
+    content_rows = [[p("Unit", cell_bold), p("Unit Title", cell_bold), p("Course Contents", cell_bold)]]
+    for item in plan.get("unit_contents", []):
+        topic_text = "\n".join(f"- {topic}" for topic in item.get("topics", []) if topic)
+        content_rows.append([
+            p(f"UNIT-{item.get('unit', '')}", cell_bold),
+            p(item.get("title", ""), cell_style),
+            p(topic_text, cell_style),
         ])
-        idx += 1
-    for r in plan.get("references", []):
-        book_rows.append([
-            Paragraph(str(idx), tbl_cell),
-            Paragraph("Reference", tbl_cell),
-            Paragraph(f"{r.get('title', '')}, {r.get('edition', '')}, {r.get('author', '')}, {r.get('publisher', '')}", tbl_cell),
-        ])
-        idx += 1
-    t_books = Table(book_rows, colWidths=[1.2 * cm, 2.5 * cm, 14.1 * cm])
-    t_books.setStyle(TableStyle([
-        ("GRID", (0, 0), (-1, -1), 0.5, colors.grey),
-        ("BACKGROUND", (0, 0), (-1, 0), colors.whitesmoke),
-        ("VALIGN", (0, 0), (-1, -1), "TOP"),
-        ("TOPPADDING", (0, 0), (-1, -1), 3),
-        ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
-    ]))
-    elems.append(t_books)
-    elems.append(Spacer(1, 8))
-
-    # 5. Course Outcomes (COs)
-    elems.append(Paragraph("<b>COURSE OUTCOMES (COs): At the end of the course the student will be able to:</b>", sec_style))
-    co_rows = [[Paragraph("<b>CO</b>", tbl_cell_bold), Paragraph("<b>Course Outcome Statement</b>", tbl_cell_bold), Paragraph("<b>Bloom Level</b>", tbl_cell_bold)]]
-    for co in plan.get("course_outcomes", []):
-        co_rows.append([
-            Paragraph(f"<b>{co.get('co', 'CO')}</b>", tbl_cell_bold),
-            Paragraph(co.get("text", ""), tbl_cell),
-            Paragraph(co.get("bloom", "Apply"), tbl_cell),
-        ])
-    t_cos = Table(co_rows, colWidths=[1.8 * cm, 13.5 * cm, 2.5 * cm])
-    t_cos.setStyle(TableStyle([
-        ("GRID", (0, 0), (-1, -1), 0.5, colors.grey),
-        ("BACKGROUND", (0, 0), (-1, 0), colors.whitesmoke),
-        ("VALIGN", (0, 0), (-1, -1), "TOP"),
-        ("TOPPADDING", (0, 0), (-1, -1), 3),
-        ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
-    ]))
-    elems.append(t_cos)
-    elems.append(Spacer(1, 10))
-
-    # 6. Detailed Lecture Schedule Table (All 42 Hours)
-    elems.append(Paragraph("<b>LECTURE-BY-LECTURE TEACHING SCHEDULE:</b>", sec_style))
-    sched_rows = [
-        [
-            Paragraph("<b>Sl.</b>", tbl_cell_bold),
-            Paragraph("<b>Unit</b>", tbl_cell_bold),
-            Paragraph("<b>Topic / Subtopic to be covered</b>", tbl_cell_bold),
-            Paragraph("<b>Methodology</b>", tbl_cell_bold),
-            Paragraph("<b>Assessment Tool</b>", tbl_cell_bold),
-        ]
-    ]
-
+    elems.append(make_table(content_rows, [2.0 * cm, 4.2 * cm, 11.8 * cm]))
+    elems.extend([Spacer(1, 5), section("COURSE DELIVERY PLAN:")])
+    schedule_rows = [[p("Lect. No.", cell_bold), p("Date", cell_bold), p("Topic", cell_bold), p("Teaching / Instructional Methodology", cell_bold), p("Assessment Tool", cell_bold)]]
+    last_unit = None
+    assessment_spans: list[tuple[int, int]] = []
+    assessment_by_unit: dict[int, str] = {}
+    for session in plan.get("lecture_schedule", []):
+        try:
+            unit_number = int(session.get("unit", 1))
+        except (TypeError, ValueError):
+            unit_number = 1
+        assessment_text = session.get("assessment_tool")
+        if not session.get("assessment_tool_manual") and not assessment_text:
+            assessment_text = format_unit_assessment(unit_number, plan.get("test_schedule", {}))
+        assessment_by_unit.setdefault(unit_number, assessment_text or "")
     for item in plan.get("lecture_schedule", []):
-        sched_rows.append([
-            Paragraph(str(item.get("sl_no", "")), tbl_cell),
-            Paragraph(f"Unit {item.get('unit', '')}", tbl_cell),
-            Paragraph(item.get("topic", ""), tbl_cell),
-            Paragraph(item.get("methodology", "Black-Board / PPTs"), tbl_cell),
-            Paragraph(item.get("assessment_tool", "CIE & SEE"), tbl_cell),
+        unit = item.get("unit", 1)
+        if unit != last_unit:
+            if assessment_spans:
+                assessment_spans[-1] = (assessment_spans[-1][0], len(schedule_rows) - 1)
+            schedule_rows.append([p(f"UNIT-{unit}", cell_bold), "", "", "", ""])
+            last_unit = unit
+            assessment_tool = item.get("assessment_tool", "")
+            lecture_row = len(schedule_rows)
+            assessment_spans.append((lecture_row, lecture_row))
+        else:
+            assessment_tool = ""
+            assessment_spans[-1] = (assessment_spans[-1][0], len(schedule_rows))
+        schedule_rows.append([
+            p(item.get("sl_no", ""), cell_style), p(item.get("date", ""), cell_style),
+            p(item.get("topic", ""), cell_style), p(item.get("methodology", "Black-Board / PPTS"), cell_style),
+            p(assessment_by_unit.get(int(unit), format_unit_assessment(int(unit), plan.get("test_schedule", {}))), cell_style),
         ])
+    t_schedule = make_table(schedule_rows, [1.25 * cm, 2.0 * cm, 7.1 * cm, 3.7 * cm, 3.05 * cm], repeat_rows=1)
+    unit_rows = [i for i, row in enumerate(schedule_rows) if isinstance(row[0], Paragraph) and row[1] == "" and row[2] == ""]
+    for row_index in unit_rows:
+        t_schedule.setStyle(TableStyle([("SPAN", (0, row_index), (-1, row_index)), ("BACKGROUND", (0, row_index), (-1, row_index), colors.lightgrey)]))
+    for first_row, last_row in assessment_spans:
+        if last_row > first_row:
+            t_schedule.setStyle(TableStyle([
+                ("SPAN", (4, first_row), (4, last_row)),
+                ("VALIGN", (4, first_row), (4, last_row), "MIDDLE"),
+            ]))
+    elems.extend([t_schedule, PageBreak(), section("TEXT BOOKS AND REFERENCE BOOKS:")])
+    book_rows = [[p("Sl. No.", cell_bold), p("Title of the Book", cell_bold), p("Name of the Author/s", cell_bold), p("Name of the Publisher", cell_bold), p("Edition and Year", cell_bold)]]
+    book_rows.append([p("Text books", cell_bold), "", "", "", ""])
+    for index, book in enumerate(plan.get("textbooks", []), 1):
+        book_rows.append([p(index, cell_style), p(book.get("title", ""), cell_style), p(book.get("author", ""), cell_style), p(book.get("publisher", ""), cell_style), p(book.get("edition", ""), cell_style)])
+    book_rows.append([p("Reference Books", cell_bold), "", "", "", ""])
+    for index, book in enumerate(plan.get("references", []), len(plan.get("textbooks", [])) + 1):
+        book_rows.append([p(index, cell_style), p(book.get("title", ""), cell_style), p(book.get("author", ""), cell_style), p(book.get("publisher", ""), cell_style), p(book.get("edition", ""), cell_style)])
+    t_books = make_table(book_rows, [1.2 * cm, 7.1 * cm, 3.3 * cm, 3.1 * cm, 2.4 * cm], repeat_rows=1)
+    for row_index in (1, len(book_rows) - len(plan.get("references", [])) - 1):
+        t_books.setStyle(TableStyle([("SPAN", (0, row_index), (-1, row_index)), ("BACKGROUND", (0, row_index), (-1, row_index), colors.lightgrey)]))
+    elems.extend([t_books, Spacer(1, 8), section("VISION OF THE INSTITUTION:"), p(plan.get("institution_vision", INSTITUTION_VISION))])
+    elems.extend([section("VISION OF THE DEPARTMENT:"), p(plan.get("department_vision", DEPARTMENT_VISION)), section("MISSION OF THE INSTITUTION:")])
+    for index, text in enumerate(plan.get("institution_missions", INSTITUTION_MISSIONS), 1):
+        elems.append(p(f"{index}. {text}"))
+    elems.append(section("MISSION OF THE DEPARTMENT:"))
+    for index, text in enumerate(plan.get("department_missions", DEPARTMENT_MISSIONS), 1):
+        elems.append(p(f"{index}. {text}"))
 
-    t_sched = Table(sched_rows, colWidths=[1.2 * cm, 1.8 * cm, 8.5 * cm, 3.3 * cm, 3.0 * cm])
-    t_sched.setStyle(TableStyle([
-        ("GRID", (0, 0), (-1, -1), 0.5, colors.grey),
-        ("BACKGROUND", (0, 0), (-1, 0), colors.whitesmoke),
-        ("VALIGN", (0, 0), (-1, -1), "TOP"),
-        ("TOPPADDING", (0, 0), (-1, -1), 2.5),
-        ("BOTTOMPADDING", (0, 0), (-1, -1), 2.5),
-    ]))
-    elems.append(t_sched)
-    elems.append(Spacer(1, 10))
+    elems.extend([section("PROGRAM EDUCATIONAL OBJECTIVES (PEOs):")])
+    for index, text in enumerate(plan.get("program_educational_objectives", DEFAULT_PEOS), 1):
+        elems.append(p(f"{index}. {text}"))
+    elems.append(section("KNOWLEDGE AND ATTITUDE PROFILE (WK):"))
+    for text in plan.get("knowledge_profile", DEFAULT_WK_PROFILE):
+        elems.append(p(text))
 
-    # 7. Milestone Schedule
-    ts = plan.get("test_schedule", {})
-    elems.append(Paragraph("<b>TEST AND QUIZ SCHEDULE:</b>", sec_style))
-    elems.append(Paragraph(f"• <b>Test 1:</b> {ts.get('test_1', 'Lecture 1 to 17')}", body_style))
-    elems.append(Paragraph(f"• <b>Test 2:</b> {ts.get('test_2', 'Lecture 18 to 31')}", body_style))
-    elems.append(Paragraph(f"• <b>Quiz 1 & 2:</b> {ts.get('quiz_1', 'One week before tests')}", body_style))
-    elems.append(Spacer(1, 15))
+    elems.extend([PageBreak(), section("PROGRAM OUTCOMES (POs):")])
+    po_rows = [[p("Code", cell_bold), p("Programme Outcome", cell_bold), p("Description", cell_bold)]]
+    for code, title, description in plan.get("program_outcomes", DEFAULT_PO_DESCRIPTIONS):
+        po_rows.append([p(code, cell_bold), p(title, cell_style), p(description, cell_style)])
+    elems.extend([make_table(po_rows, [1.2 * cm, 4.2 * cm, 11.7 * cm]), section("PROGRAM SPECIFIC OUTCOMES (PSOs):")])
+    pso_rows = [[p("Code", cell_bold), p("Programme Specific Outcome", cell_bold), p("Description", cell_bold)]]
+    for code, title, description in plan.get("program_specific_outcomes", DEFAULT_PSO_DESCRIPTIONS):
+        pso_rows.append([p(code, cell_bold), p(title, cell_style), p(description, cell_style)])
+    elems.extend([make_table(pso_rows, [1.2 * cm, 4.2 * cm, 11.7 * cm]), section("COURSE OUTCOMES (COs): At the end of the course the student will be able to:")])
+    co_rows = [[p("CO", cell_bold), p("Course Outcome", cell_bold), p("Bloom Level", cell_bold)]]
+    for co in plan.get("course_outcomes", []):
+        co_rows.append([p(co.get("co", "CO"), cell_bold), p(co.get("text", ""), cell_style), p(co.get("bloom", "Understand"), cell_style)])
+    elems.extend([make_table(co_rows, [1.5 * cm, 13.0 * cm, 2.6 * cm]), Spacer(1, 5), section("COURSE ARTICULATION MATRIX (CO-PO AND CO-PSO MAPPING):")])
 
-    # 8. Sign-off Footer Block
-    sign_table = Table(
-        [
-            [
-                Paragraph("<b>Faculty In-Charge</b>", ParagraphStyle("sign1", parent=body_style, alignment=TA_CENTER)),
-                Paragraph("<b>Head of Department (HOD)</b>", ParagraphStyle("sign2", parent=body_style, alignment=TA_CENTER)),
-                Paragraph("<b>Principal / Dean</b>", ParagraphStyle("sign3", parent=body_style, alignment=TA_CENTER)),
-            ]
-        ],
-        colWidths=[5.9 * cm, 5.9 * cm, 6.0 * cm],
-    )
-    sign_table.setStyle(TableStyle([
-        ("TOPPADDING", (0, 0), (-1, -1), 18),
-        ("LINEABOVE", (0, 0), (-1, -1), 0.5, colors.transparent),
-    ]))
+    co_po = plan.get("co_po_matrix", [])
+    po_codes = [entry[0] for entry in plan.get("program_outcomes", DEFAULT_PO_DESCRIPTIONS)]
+    pso_codes = [entry[0] for entry in plan.get("program_specific_outcomes", DEFAULT_PSO_DESCRIPTIONS)]
+    matrix_header = [p("Course Outcomes", small_style)] + [p(code, small_style) for code in po_codes + pso_codes]
+    matrix_rows = [matrix_header]
+    for row_index, row in enumerate(co_po):
+        po_values = list(row.get("po", []))[:len(po_codes)]
+        po_values += [0] * (len(po_codes) - len(po_values))
+        pso_values = list(row.get("pso", []))[:len(pso_codes)]
+        pso_values += [0] * (len(pso_codes) - len(pso_values))
+        matrix_rows.append([p(row.get("co", f"CO{row_index+1}"), small_style)] + [p(value if value else "-", small_style) for value in po_values + pso_values])
+    if co_po:
+        overall = [max((list(row.get("po", [])) + [0] * len(po_codes))[i] for row in co_po) for i in range(len(po_codes))]
+        overall += [max((list(row.get("pso", [])) + [0] * len(pso_codes))[i] for row in co_po) for i in range(len(pso_codes))]
+        matrix_rows.append([p("Overall CO", small_style)] + [p(value if value else "-", small_style) for value in overall])
+    matrix_widths = [2.0 * cm] + [15.8 * cm / max(1, len(po_codes) + len(pso_codes))] * (len(po_codes) + len(pso_codes))
+    elems.extend([make_table(matrix_rows, matrix_widths, font_size=5), Spacer(1, 5), section("PROGRAM ARTICULATION MATRIX:")])
+    program_row = [p(plan.get("course_code", "Course"), small_style)] + [p(value if value else "-", small_style) for value in (overall if co_po else [0] * (len(po_codes) + len(pso_codes)))]
+    elems.append(make_table([matrix_header, program_row], matrix_widths, font_size=5))
+    elems.append(p("Degree of compliance: 1 - Low; 2 - Medium; 3 - High.", small_style))
+
+    elems.append(section("JUSTIFICATION FOR CO-PO AND CO-PSO MAPPING:"))
+    justification_rows = [[p("COs", cell_bold), p("PO/PSO Addressed", cell_bold), p("Degree of Compliance", cell_bold), p("Justification for Mapping and Compliance", cell_bold)]]
+    for index, row in enumerate(co_po):
+        co = next((item for item in plan.get("course_outcomes", []) if item.get("co") == row.get("co")), {})
+        po_values = list(row.get("po", []))[:len(po_codes)]
+        pso_values = list(row.get("pso", []))[:len(pso_codes)]
+        addressed = [code for code, score in zip(po_codes, po_values) if score] + [code for code, score in zip(pso_codes, pso_values) if score]
+        levels = [str(score) for score in po_values + pso_values if score]
+        statement = co.get("text", "the course outcome")
+        justification = f"{statement} supports the mapped programme outcomes through the knowledge and skills demonstrated by this outcome."
+        justification_rows.append([p(row.get("co", f"CO{index+1}"), cell_style), p(", ".join(addressed) or "-", cell_style), p(", ".join(levels) or "-", cell_style), p(justification, cell_style)])
+    elems.append(make_table(justification_rows, [1.0 * cm, 3.0 * cm, 2.4 * cm, 11.4 * cm]))
+
+    elems.extend([PageBreak(), section("SAMPLE QUESTIONS FOR COs:")])
+    for group in plan.get("sample_questions", []):
+        elems.append(Paragraph(f"<b>{escape(str(group.get('co', 'CO')))}</b>", body_style))
+        for index, question in enumerate(group.get("questions", []), 1):
+            elems.append(p(f"{index}. {question}"))
+        elems.append(Spacer(1, 3))
+
+    elems.extend([section("ASSESSMENT TOOLS / METHODOLOGIES:")])
+    assessment_rows = [[p("SL.NO", cell_bold), p("ASSESSMENT TOOLS", cell_bold), p("PUT TICK MARK", cell_bold)]]
+    for index, item in enumerate(plan.get("assessment_tools", DEFAULT_ASSESSMENT_TOOLS), 1):
+        assessment_rows.append([p(index, cell_style), p(item.get("name", ""), cell_style), p("X" if item.get("selected") else "", cell_style)])
+    elems.append(make_table(assessment_rows, [1.2 * cm, 12.0 * cm, 4.6 * cm]))
+
+    ict_rows = [[p("SUITABLE ICT TOOLS:", cell_bold), p("USE IN COURSE DELIVERY", cell_bold)]]
+    ict_tools = plan.get("ict_tools") or [
+        ("Interactive slides", "Present and review concepts across the units."),
+        ("Institutional LMS / web resources", "Share course material, assignments and reference links."),
+        ("Subject-specific software or IDE", "Demonstrate and practice course methods where applicable."),
+        ("Collaborative documents", "Support group activities, reports and peer review."),
+        ("Visualization or simulation tools", "Illustrate data, system behavior or conceptual models."),
+    ]
+    for tool, use in ict_tools:
+        ict_rows.append([p(tool, cell_style), p(use, cell_style)])
+    elems.extend([section("SUITABLE ICT TOOLS:"), make_table(ict_rows, [6.0 * cm, 11.8 * cm])])
+
+    elems.append(section("TEACHING / DELIVERY / INSTRUCTIONAL METHODOLOGIES:"))
+    method_rows = [[p("SL.NO", cell_bold), p("TEACHING / DELIVERY / INSTRUCTIONAL METHODOLOGIES", cell_bold), p("PUT TICK MARK", cell_bold)]]
+    for index, item in enumerate(plan.get("teaching_methodologies", DEFAULT_TEACHING_METHODS), 1):
+        method_rows.append([p(index, cell_style), p(item.get("name", ""), cell_style), p("X" if item.get("selected") else "", cell_style)])
+    elems.append(make_table(method_rows, [1.2 * cm, 12.0 * cm, 4.6 * cm]))
+
+    elems.append(section("DISTRIBUTION OF TEACHING HOURS:"))
+    hours = plan.get("teaching_hours_distribution", {})
+    hour_rows = [[p("Component", cell_bold), p("Hours", cell_bold)]]
+    for label, key in (("Lecture Hours", "lecture_hours"), ("Tutorial / Lab Hours", "tutorial_lab_hours"), ("Study Hours", "study_hr"), ("Tests", "test"), ("Quizzes", "quiz"), ("Examination", "exam"), ("Term Work", "term_work"), ("Total", "total")):
+        hour_rows.append([p(label, cell_style), p(hours.get(key, 0), cell_style)])
+    elems.append(make_table(hour_rows, [12.5 * cm, 5.3 * cm]))
+
+    elems.append(section("TUTORIAL / LAB COMPONENTS:"))
+    for index, item in enumerate(plan.get("tutorial_lab_components", []), 1):
+        elems.append(p(f"{index}. Unit {item.get('unit', '')}: {item.get('activity', '')}"))
+    elems.append(section("ATTAINMENT OF DOMAIN INDEPENDENT POs:"))
+    attainment_rows = [[p("Sl.no", cell_bold), p("Activity", cell_bold), p("Assessment Tool", cell_bold), p("Relevance to COs", cell_bold), p("Relevance to POs and PSOs", cell_bold)]]
+    attainment_rows.extend([
+        [p("1", cell_style), p("ABL1: Ongoing tutorial / lab work", cell_style), p("Assignments, practice and review", cell_style), p("CO1 to CO5", cell_style), p("PO1, PO2, PO3 and PO5", cell_style)],
+        [p("2", cell_style), p("ABL2: Course assessment", cell_style), p("Tests, quizzes and final examination", cell_style), p("CO1 to CO5", cell_style), p("PO1 to PO5", cell_style)],
+    ])
+    elems.append(make_table(attainment_rows, [0.8 * cm, 3.2 * cm, 5.3 * cm, 2.8 * cm, 5.7 * cm]))
+
+    test_schedule = plan.get("test_schedule", {})
+    elems.extend([section("TEST AND QUIZ SCHEDULE:")])
+    for label, key in (("Test 1", "test_1"), ("Test 2", "test_2"), ("Quiz 1", "quiz_1"), ("Quiz 2", "quiz_2")):
+        elems.append(p(f"{label}: {test_schedule.get(key, '-') }"))
+    elems.extend([Spacer(1, 14)])
+    sign_rows = [[p("Faculty In-Charge", cell_bold), p("Head of Department (HOD)", cell_bold), p("Principal", cell_bold)]]
+    sign_table = Table(sign_rows, colWidths=[5.9 * cm, 5.9 * cm, 6.0 * cm])
+    sign_table.setStyle(TableStyle([("ALIGN", (0, 0), (-1, -1), "CENTER"), ("TOPPADDING", (0, 0), (-1, -1), 18)]))
     elems.append(sign_table)
 
     doc.build(elems)

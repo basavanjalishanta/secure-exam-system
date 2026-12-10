@@ -7,6 +7,11 @@ from services import ai_service
 
 
 class TestOllamaService(unittest.TestCase):
+    def test_bloom_level_is_inferred_from_question_verb_and_capped_at_three(self):
+        self.assertEqual(ai_service.infer_bloom_level("Define a primary key.", 3), ("Remember", 1))
+        self.assertEqual(ai_service.infer_bloom_level("Explain how a stack works.", 3), ("Understand", 2))
+        self.assertEqual(ai_service.infer_bloom_level("Analyze the stack operation.", 5), ("Apply", 3))
+
     def test_ollama_provider_uses_configured_endpoint_and_parses_json(self):
         response = SimpleNamespace(
             choices=[SimpleNamespace(message=SimpleNamespace(content='{"ok": true}'))]
@@ -125,7 +130,10 @@ class TestOllamaService(unittest.TestCase):
                 "bloom_level": "Understand",
                 "type": "Theory",
             }]},
-            {"answer": "A linked list stores elements in nodes."},
+            {"expected_answer": "A linked list stores elements in nodes.", "points": [
+                {"point": "Elements are stored in nodes.", "marks": 2.5},
+                {"point": "Nodes are linked together.", "marks": 2.5},
+            ]},
             {"course_outcomes": [{"co": "CO1", "text": "Explain data structures."}]},
         ]
         with patch.object(ai_service, "get_provider", return_value=provider):
@@ -152,7 +160,8 @@ class TestOllamaService(unittest.TestCase):
 
         self.assertEqual(questions[0]["question"], "Explain how a linked list stores elements.")
         self.assertEqual(questions[0]["question_type"], "Theory")
-        self.assertEqual(answer, "A linked list stores elements in nodes.")
+        self.assertEqual(answer["expected_answer"], "A linked list stores elements in nodes.")
+        self.assertEqual(sum(point["marks"] for point in answer["points"]), 5)
         self.assertEqual(lesson_plan["course_outcomes"][0]["co"], "CO1")
 
     def test_answer_generation_uses_answer_prompt_and_rejects_non_text_output(self):
@@ -160,13 +169,29 @@ class TestOllamaService(unittest.TestCase):
         provider.name = "ollama"
         provider.complete_json.return_value = {"answer": {"text": "not a string answer"}}
         with patch.object(ai_service, "get_provider", return_value=provider):
-            with self.assertRaisesRegex(ai_service.AIProviderError, "invalid answer format"):
+            with self.assertRaisesRegex(ai_service.AIProviderError, "no answer criteria"):
                 ai_service.generate_answer(
                     question={"question": "Explain a primary key.", "marks": "6 marks"},
                     context="A primary key uniquely identifies each row in a database table.",
                 )
 
-        self.assertIn("model answer", provider.complete_json.call_args.args[0])
+        self.assertIn("evaluation scheme", provider.complete_json.call_args.args[0])
+
+    def test_answer_generation_normalizes_mark_total_and_prioritizes_teacher_scheme(self):
+        provider = Mock()
+        provider.name = "ollama"
+        provider.complete_json.return_value = {"expected_answer": "Teacher criterion one; criterion two.", "points": [
+            {"point": "Teacher criterion one", "marks": 1, "alternatives": ["Equivalent wording"]},
+            {"point": "Teacher criterion two", "marks": 1},
+        ]}
+        with patch.object(ai_service, "get_provider", return_value=provider):
+            scheme = ai_service.generate_answer(
+                question={"question": "Explain the concept.", "marks": 2, "topic": "Networks"},
+                context="Relevant network context.", teacher_scheme="Criterion one\\nCriterion two",
+            )
+        self.assertEqual(sum(point["marks"] for point in scheme["points"]), 2)
+        user_payload = json.loads(provider.complete_json.call_args.args[1])
+        self.assertEqual(user_payload["teacher_scheme"], "Criterion one\\nCriterion two")
 
     def test_question_generation_normalizes_labeled_bloom_and_numeric_fields(self):
         provider = Mock()
@@ -204,6 +229,29 @@ class TestOllamaService(unittest.TestCase):
         self.assertEqual(questions[0]["po"], 3)
         self.assertEqual(questions[0]["pso"], 2)
         self.assertEqual(request["variation_instruction"], "Choose a different named concept.")
+
+    def test_question_generation_caps_bloom_at_apply_even_if_request_and_model_exceed_it(self):
+        provider = Mock()
+        provider.name = "ollama"
+        provider.complete_json.return_value = {"questions": [{
+            "question": "Analyze how a B-tree index supports database lookup operations.",
+            "bloom_level": "Evaluate",
+            "bl": 5,
+        }]}
+        with patch.object(ai_service, "get_provider", return_value=provider):
+            questions = ai_service.generate_questions(
+                subject={"name": "Database Systems"}, unit=1, topic_hint="indexes", count=1,
+                marks=10, difficulty="Hard", bloom="Create", qtype="Theory",
+                context="A B-tree index supports database lookup operations.", previous_questions=[],
+            )
+        self.assertEqual(questions[0]["bloom_level"], "Apply")
+        self.assertEqual(questions[0]["bl"], 3)
+        request = json.loads(provider.complete_json.call_args.args[1])
+        self.assertEqual(request["bloom_level"], "Apply")
+        self.assertEqual(questions[0]["co"], 1)
+        self.assertEqual(questions[0]["po"], 3)
+        self.assertEqual(questions[0]["pso"], 2)
+        self.assertEqual(request["variation_instruction"], "")
 
     def test_groq_provider_setting_is_rejected_instead_of_falling_back(self):
         with patch.object(ai_service.config, "AI_PROVIDER", "groq"):

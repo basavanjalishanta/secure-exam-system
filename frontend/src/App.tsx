@@ -10,6 +10,7 @@ import AdminDashboard from "./pages/AdminDashboard";
 import SubjectManagement from "./pages/SubjectManagement";
 import UploadMaterials from "./pages/UploadMaterials";
 import LessonPlan from "./pages/LessonPlan";
+import LessonPlanPreview from "./pages/LessonPlanPreview";
 import PreviousPaperAnalysis from "./pages/PreviousPaperAnalysis";
 import PatternSelection from "./pages/PatternSelection";
 import QuestionGeneration from "./pages/QuestionGeneration";
@@ -45,6 +46,7 @@ export default function App() {
         <Route path="/subjects" element={<SubjectManagement />} />
         <Route path="/upload" element={<UploadMaterials />} />
         <Route path="/lesson-plan" element={<LessonPlan />} />
+        <Route path="/lesson-plan/preview/:id" element={<LessonPlanPreview />} />
         <Route path="/analysis" element={<PreviousPaperAnalysis />} />
         <Route path="/pattern" element={<PatternSelection />} />
         <Route path="/generate" element={<QuestionGeneration />} />

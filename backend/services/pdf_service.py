@@ -12,6 +12,7 @@ Formats strictly according to the VTU / Autonomous Institution standards
 from __future__ import annotations
 
 import io
+import base64
 from xml.sax.saxutils import escape
 
 from reportlab.lib import colors
@@ -26,6 +27,7 @@ from reportlab.platypus import (
     Spacer,
     Table,
     TableStyle,
+    Image,
 )
 
 _styles = getSampleStyleSheet()
@@ -82,7 +84,7 @@ def _usn_and_code_header(meta: dict):
         Paragraph("", _OUTCOME_CELL),
         Paragraph(f"<b>{_escaped(meta.get('subject_code', '3RCS02'))}</b>", ParagraphStyle("code_lbl", parent=_styles["Normal"], fontSize=10, alignment=TA_RIGHT, fontName="Helvetica-Bold")),
     ]
-    col_w = [1.2 * cm] + [0.42 * cm] * 10 + [12.1 * cm]
+    col_w = [1.2 * cm] + [0.42 * cm] * 10 + [12.6 * cm]
     t = Table([row], colWidths=col_w, rowHeights=[0.45 * cm])
     t.setStyle(TableStyle([
         ("GRID", (1, 0), (10, 0), 0.5, colors.black),
@@ -127,184 +129,212 @@ def _build_outcome_box(q: dict) -> Table:
 
 
 def build_question_paper_pdf(meta: dict, questions: list[dict]) -> bytes:
-    """Renders the question paper PDF strictly adhering to institutional specifications."""
+    """Render a VTU-style paper matching the supplied institutional reference."""
     buf = io.BytesIO()
+    page_width, page_height = A4
+    course_code = str(meta.get("subject_code", ""))
     doc = SimpleDocTemplate(
-        buf,
-        pagesize=A4,
-        topMargin=1.0 * cm,
-        bottomMargin=1.0 * cm,
-        leftMargin=1.5 * cm,
-        rightMargin=1.5 * cm,
-        title=f"Question Paper - {meta.get('subject_code', '')}",
+        buf, pagesize=A4, topMargin=1.35 * cm, bottomMargin=1.15 * cm,
+        leftMargin=1.5 * cm, rightMargin=1.5 * cm,
+        title=f"Question Paper - {course_code}",
     )
 
-    elems = []
+    def first_page(canvas, document):
+        canvas.saveState()
+        canvas.setFont("Helvetica", 8)
+        canvas.drawCentredString(page_width / 2, 0.48 * cm, "-1- Please Turn Over")
+        canvas.restoreState()
 
-    # 1. USN & Code header row
-    elems.append(_usn_and_code_header(meta))
+    def later_page(canvas, document):
+        canvas.saveState()
+        canvas.setFont("Helvetica", 8)
+        canvas.drawString(1.5 * cm, page_height - 0.62 * cm, f"-{document.page}-")
+        canvas.drawRightString(page_width - 1.5 * cm, page_height - 0.62 * cm, course_code)
+        canvas.restoreState()
+
+    elems = [_usn_and_code_header(meta), Spacer(1, 4)]
+    college = meta.get("college_name", "")
+    logo_flowable = ""
+    logo_data = meta.get("logo_data")
+    if isinstance(logo_data, str) and logo_data.startswith("data:image/"):
+        try:
+            encoded = logo_data.split(",", 1)[1]
+            raw_logo = base64.b64decode(encoded, validate=True)
+            logo_flowable = Image(io.BytesIO(raw_logo), width=1.35 * cm, height=1.35 * cm,
+                                  kind="proportional", hAlign="CENTER")
+        except (ValueError, IndexError):
+            logo_flowable = ""
+    institution_title = Paragraph(f"<b>{_escaped(college)}</b>", _H)
+    if logo_flowable:
+        header_table = Table([[logo_flowable, institution_title]], colWidths=[1.7 * cm, 16.3 * cm])
+        header_table.setStyle(TableStyle([
+            ("VALIGN", (0, 0), (-1, -1), "MIDDLE"), ("LEFTPADDING", (0, 0), (-1, -1), 0),
+            ("RIGHTPADDING", (0, 0), (-1, -1), 0), ("TOPPADDING", (0, 0), (-1, -1), 1),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 1),
+        ]))
+        elems.append(header_table)
+    else:
+        elems.append(institution_title)
+    tagline = meta.get("institution_tagline") or (
+        "(An Autonomous Institution affiliated to VTU, Belagavi, Approved by AICTE, New Delhi)"
+        if college.startswith("Siddaganga Institute of Technology") else ""
+    )
+    if tagline:
+        elems.append(Paragraph(_escaped(tagline), _SUB))
     elems.append(Spacer(1, 4))
 
-    # 2. Institutional Title
-    college = meta.get("college_name", "Siddaganga Institute of Technology, Tumakuru - 572 103")
-    elems.append(Paragraph(f"<b>{_escaped(college)}</b>", _H))
-    elems.append(Paragraph("(An Autonomous Institution affiliated to VTU, Belagavi, Approved by AICTE, New Delhi)", _SUB))
-    elems.append(Spacer(1, 2))
-
-    # 3. Exam Title & Subject Name
-    max_marks = meta.get("max_marks", 100)
+    try:
+        max_marks = float(meta.get("max_marks", 100))
+    except (TypeError, ValueError):
+        max_marks = 100
     default_exam_title = "Continuous Internal Evaluation (CIE)" if max_marks <= 50 else "Semester End Examinations B.E."
-    exam_title = meta.get("exam_name") or default_exam_title
+    exam_title = str(meta.get("exam_name") or default_exam_title)
+    exam_date = meta.get("exam_month_year") or meta.get("date")
+    if exam_date and str(exam_date).casefold() not in exam_title.casefold():
+        exam_title = f"{exam_title}, {exam_date}"
     elems.append(Paragraph(_escaped(exam_title), _EXAM))
     elems.append(Paragraph(f"<b>{_escaped(meta.get('subject_name', 'Course Examination'))}</b>", _COURSE))
     elems.append(Spacer(1, 2))
 
-    # 4. Time, Max Marks, and Note
     time_str = meta.get("time") or ("90 Minutes" if max_marks <= 50 else "3 Hours")
     info_table = Table(
-        [[Paragraph(f"<b>Time: {_escaped(time_str)}</b>", _NOTE), Paragraph(f"<b>Max. Marks: {_escaped(max_marks)}</b>", ParagraphStyle("mm", parent=_NOTE, alignment=TA_RIGHT))]],
-        colWidths=[8.5 * cm, 9.0 * cm],
+        [[Paragraph(f"<b>Time: {_escaped(time_str)}</b>", _NOTE),
+          Paragraph(f"<b>Max. Marks: {_escaped(meta.get('max_marks', 100))}</b>",
+                    ParagraphStyle("mm", parent=_NOTE, alignment=TA_RIGHT))]],
+        colWidths=[8.5 * cm, 9.5 * cm],
     )
     info_table.setStyle(TableStyle([
-        ("LEFTPADDING", (0, 0), (-1, -1), 0),
-        ("RIGHTPADDING", (0, 0), (-1, -1), 0),
-        ("TOPPADDING", (0, 0), (-1, -1), 2),
-        ("BOTTOMPADDING", (0, 0), (-1, -1), 2),
+        ("LEFTPADDING", (0, 0), (-1, -1), 0), ("RIGHTPADDING", (0, 0), (-1, -1), 0),
+        ("TOPPADDING", (0, 0), (-1, -1), 2), ("BOTTOMPADDING", (0, 0), (-1, -1), 2),
     ]))
-    elems.append(info_table)
-    elems.append(Spacer(1, 2))
+    elems.extend([info_table, Spacer(1, 2)])
 
-    default_note = "Note : Answer any two full questions from Q.No. 1 to Q.No. 4." if max_marks <= 50 else "Note : Answer any five full questions from Q.No. 1 to Q.No. 10."
-    note_text = meta.get("note") or default_note
-    elems.append(Paragraph(f"<b>{_escaped(note_text)}</b>", _NOTE))
-    elems.append(Spacer(1, 4))
-    elems.append(HRFlowable(width="100%", thickness=0.8, color=colors.black))
-    elems.append(Spacer(1, 6))
+    default_note = (
+        "Answer any two full questions choosing one from each unit."
+        if max_marks <= 50 else "Answer any five questions choosing one full question from each unit."
+    )
+    instructions = meta.get("note") or meta.get("instructions") or default_note
+    if isinstance(instructions, str):
+        instructions = [line.strip() for line in instructions.splitlines() if line.strip()]
+    elif not isinstance(instructions, (list, tuple)):
+        instructions = [default_note]
+    for index, instruction in enumerate(instructions):
+        line = str(instruction).strip()
+        if index == 0 and not line.casefold().startswith("note"):
+            line = f"Note : {line}"
+        elems.append(Paragraph(_escaped(line), _NOTE))
+    elems.extend([Spacer(1, 4), HRFlowable(width="100%", thickness=0.8, color=colors.black), Spacer(1, 5)])
 
-    # 5. Group questions into Unit blocks and Full Question Groups (Q01 to Q10) with sub-questions (a, b, c)
-    # Standard VTU / Autonomous Institution Examination Structure:
-    # 5 Units. Each Unit has 2 full questions (e.g. Q01 OR Q02).
-    # Sub-parts a), b), c) carry marks with outcome badges (BL, CO, PO, PSO).
-    
-    # Roman numeral mapping for units
     roman_units = {1: "I", 2: "II", 3: "III", 4: "IV", 5: "V"}
-    sub_labels = ["a)", "b)", "c)", "d)", "e)"]
-
-    # Structure by Unit -> Full Question
-    # Each question object may have 'unit', 'full_question_num', 'sub_part', 'is_or'
-    # If not present (e.g. legacy flat questions), we group logically:
-    has_full_question_num = any("full_question_num" in q for q in questions)
-    
+    sub_labels = ["a", "b", "c", "d", "e"]
+    has_full_question_num = any(q.get("full_question_num") is not None for q in questions)
     unit_grouped: dict[int, dict[int, list[dict]]] = {}
-    
+
     if has_full_question_num:
         for q in questions:
-            u = q.get("unit") or 1
-            fq = q.get("full_question_num") or 1
-            unit_grouped.setdefault(u, {}).setdefault(fq, []).append(q)
+            try:
+                unit = int(q.get("unit") or 1)
+                full_number = int(q.get("full_question_num") or 1)
+            except (TypeError, ValueError):
+                unit, full_number = 1, 1
+            unit_grouped.setdefault(unit, {}).setdefault(full_number, []).append(q)
     else:
-        # Check if questions have unit metadata
-        has_units = any(q.get("unit") for q in questions)
-        if has_units and len(questions) > 10:
-            # Group by unit first
-            for q in questions:
-                u = q.get("unit") or 1
-                unit_grouped.setdefault(u, {})
-            # Inside each unit, divide into 2 questions (main and OR)
-            for u in sorted(unit_grouped.keys()):
-                u_qs = [q for q in questions if (q.get("unit") or 1) == u]
-                fq_base = (u - 1) * 2 + 1
-                half = max(1, len(u_qs) // 2)
-                unit_grouped[u][fq_base] = u_qs[:half]
-                unit_grouped[u][fq_base + 1] = u_qs[half:]
-        elif len(questions) <= 10:
-            # 1-to-1 mapping
-            for idx, q in enumerate(questions, 1):
-                u = ((idx - 1) // 2) + 1
-                unit_grouped.setdefault(u, {}).setdefault(idx, []).append(q)
+        units = sorted({int(q.get("unit") or 1) for q in questions})
+        if len(questions) > 10:
+            for unit in units:
+                unit_questions = [q for q in questions if int(q.get("unit") or 1) == unit]
+                first_number = (unit - 1) * 2 + 1
+                split = max(1, (len(unit_questions) + 1) // 2)
+                unit_grouped.setdefault(unit, {})[first_number] = unit_questions[:split]
+                if len(unit_questions) > split:
+                    unit_grouped[unit][first_number + 1] = unit_questions[split:]
         else:
-            # Divide into 10 full questions across 5 units
-            slots_per_q = max(2, len(questions) // 10)
-            for idx, q in enumerate(questions):
-                fq_num = min(10, (idx // slots_per_q) + 1)
-                u = ((fq_num - 1) // 2) + 1
-                unit_grouped.setdefault(u, {}).setdefault(fq_num, []).append(q)
+            for index, q in enumerate(questions):
+                unit = int(q.get("unit") or ((index // 2) + 1))
+                unit_grouped.setdefault(unit, {}).setdefault(index + 1, []).append(q)
 
-    # Render Unit-by-Unit
-    for u in sorted(unit_grouped.keys()):
-        u_label = roman_units.get(u, str(u))
-        
-        # Unit Header Table (Centered bold banner with light borders)
-        unit_header_cell = Paragraph(f"<b>Unit - {u_label}</b>", _UNIT_HDR)
-        t_unit = Table([[unit_header_cell]], colWidths=[17.5 * cm])
-        t_unit.setStyle(TableStyle([
-            ("ALIGN", (0, 0), (-1, -1), "CENTER"),
-            ("TOPPADDING", (0, 0), (-1, -1), 4),
-            ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
-            ("LINEABOVE", (0, 0), (-1, -1), 0.8, colors.black),
-            ("LINEBELOW", (0, 0), (-1, -1), 0.8, colors.black),
-            ("BACKGROUND", (0, 0), (-1, -1), colors.whitesmoke),
+    col_widths = [1.0 * cm, 11.8 * cm, 1.4 * cm, 0.9 * cm, 0.9 * cm, 0.9 * cm, 1.1 * cm]
+    unit_heading_style = ParagraphStyle(
+        "reference_unit", parent=_UNIT_HDR, fontSize=10, leading=12, spaceBefore=0, spaceAfter=0
+    )
+    col_heading_style = ParagraphStyle(
+        "reference_column", parent=_OUTCOME_LABEL, alignment=TA_CENTER, fontSize=7.5, leading=9
+    )
+    label_style = ParagraphStyle(
+        "reference_question_number", parent=_styles["Normal"], fontSize=8.7, leading=11,
+        fontName="Helvetica-Bold",
+    )
+    question_style = ParagraphStyle(
+        "reference_question", parent=_Q_TEXT, fontSize=8.7, leading=11, alignment=TA_LEFT
+    )
+    value_style = ParagraphStyle(
+        "reference_value", parent=_OUTCOME_CELL, fontSize=7.5, leading=9, alignment=TA_CENTER
+    )
+
+    for unit in sorted(unit_grouped):
+        unit_label = roman_units.get(unit, str(unit))
+        header = [
+            Paragraph(f"<b>Unit - {unit_label}</b>", unit_heading_style), "",
+            Paragraph("<b>M</b>", col_heading_style), Paragraph("<b>BL</b>", col_heading_style),
+            Paragraph("<b>CO</b>", col_heading_style), Paragraph("<b>PO</b>", col_heading_style),
+            Paragraph("<b>PSO</b>", col_heading_style),
+        ]
+        unit_table = Table([header], colWidths=col_widths)
+        unit_table.setStyle(TableStyle([
+            ("SPAN", (0, 0), (1, 0)), ("ALIGN", (0, 0), (1, 0), "CENTER"),
+            ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+            ("TOPPADDING", (0, 0), (-1, -1), 3), ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
+            ("LINEBELOW", (0, 0), (-1, -1), 0.45, colors.grey),
         ]))
-        elems.append(Spacer(1, 4))
-        elems.append(t_unit)
-        elems.append(Spacer(1, 6))
+        elems.extend([Spacer(1, 5), unit_table, Spacer(1, 3)])
 
-        fq_dict = unit_grouped[u]
-        fq_nums = sorted(fq_dict.keys())
-
-        for fq_idx, fq_num in enumerate(fq_nums):
-            sub_list = fq_dict[fq_num]
-            two_digit_num = f"{fq_num:02d}"
-
-            for sub_idx, q in enumerate(sub_list):
-                # Sub-part label (a), b), c) or explicit q['sub_part']
-                sub_label = q.get("sub_part")
-                if sub_label and not sub_label.endswith(")"):
-                    sub_label = f"{sub_label})"
-                if not sub_label:
-                    sub_label = sub_labels[sub_idx % len(sub_labels)]
-
-                q_num_prefix = f"<b>{two_digit_num}</b>&nbsp;&nbsp;{sub_label}" if sub_idx == 0 else f"&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;{sub_label}"
-
-                q_row = [
-                    Paragraph(q_num_prefix, ParagraphStyle("sub_lbl", parent=_styles["Normal"], fontSize=9, fontName="Helvetica-Bold")),
-                    Paragraph(_escaped(q.get("question", "")), _Q_TEXT),
-                    Paragraph(str(q.get("marks", 6)), _Q_MARK),
+        full_questions = sorted(unit_grouped[unit])
+        for full_index, full_number in enumerate(full_questions):
+            parts = unit_grouped[unit][full_number]
+            for part_index, question in enumerate(parts):
+                part = question.get("sub_part")
+                if not part:
+                    part = sub_labels[part_index % len(sub_labels)]
+                part = str(part).strip().strip("()")
+                if part and not part.endswith(")"):
+                    part = f"{part})"
+                number_cell = f"<b>{full_number:02d}</b>&nbsp;{_escaped(part)}" if part_index == 0 else f"&nbsp;&nbsp;&nbsp;{_escaped(part)}"
+                try:
+                    bloom = min(3, max(1, int(question.get("bl", 2))))
+                except (TypeError, ValueError):
+                    bloom = 2
+                outcome_values = [
+                    question.get("marks", 6), bloom,
+                    question.get("co") or min(5, max(1, unit)), question.get("po") or 3,
+                    question.get("pso", ""),
                 ]
-                t_q = Table([q_row], colWidths=[1.1 * cm, 15.0 * cm, 1.4 * cm])
-                t_q.setStyle(TableStyle([
+                row = [
+                    Paragraph(number_cell, label_style),
+                    Paragraph(_escaped(question.get("question", "")), question_style),
+                    *[Paragraph(_escaped(value), value_style) for value in outcome_values],
+                ]
+                question_table = Table([row], colWidths=col_widths)
+                question_table.setStyle(TableStyle([
                     ("VALIGN", (0, 0), (-1, -1), "TOP"),
-                    ("LEFTPADDING", (0, 0), (-1, -1), 0),
-                    ("RIGHTPADDING", (0, 0), (-1, -1), 0),
-                    ("TOPPADDING", (0, 0), (-1, -1), 2),
-                    ("BOTTOMPADDING", (0, 0), (-1, -1), 2),
+                    ("LEFTPADDING", (0, 0), (-1, -1), 1), ("RIGHTPADDING", (0, 0), (-1, -1), 1),
+                    ("TOPPADDING", (0, 0), (-1, -1), 2), ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
                 ]))
-                elems.append(t_q)
+                elems.append(question_table)
 
-                # Outcome Box below sub-question
-                out_box = _build_outcome_box(q)
-                out_box.hAlign = 'RIGHT'
-                elems.append(out_box)
-                elems.append(Spacer(1, 3))
-
-            # If there's another full question in this unit, render "OR" separator
-            if fq_idx < len(fq_nums) - 1:
-                elems.append(Spacer(1, 3))
-                or_table = Table([[Paragraph("<b>OR</b>", _OR_DIVIDER)]], colWidths=[17.5 * cm])
+            next_question_is_or = (
+                full_index < len(full_questions) - 1
+                and bool(unit_grouped[unit][full_questions[full_index + 1]][0].get("is_or"))
+            )
+            if next_question_is_or:
+                or_table = Table([[Paragraph("<b>OR</b>", _OR_DIVIDER)]], colWidths=[18 * cm])
                 or_table.setStyle(TableStyle([
-                    ("ALIGN", (0, 0), (-1, -1), "CENTER"),
-                    ("TOPPADDING", (0, 0), (-1, -1), 2),
-                    ("BOTTOMPADDING", (0, 0), (-1, -1), 2),
+                    ("TOPPADDING", (0, 0), (-1, -1), 1), ("BOTTOMPADDING", (0, 0), (-1, -1), 1),
                 ]))
                 elems.append(or_table)
-                elems.append(Spacer(1, 3))
+        elems.append(Spacer(1, 5))
 
-        elems.append(Spacer(1, 4))
-
-    elems.append(HRFlowable(width="100%", thickness=0.5, color=colors.grey))
-    elems.append(Paragraph("<font size=7 color='grey'>__________</font>", ParagraphStyle("end", parent=_SUB, fontSize=7)))
-
-    doc.build(elems)
+    elems.extend([HRFlowable(width="100%", thickness=0.45, color=colors.grey), Spacer(1, 1)])
+    doc.build(elems, onFirstPage=first_page, onLaterPages=later_page)
     return buf.getvalue()
 
 
@@ -338,8 +368,28 @@ def build_answer_key_pdf(meta: dict, questions: list[dict]) -> bytes:
         q_header = f"<b>{_escaped(q_number)}. [{_escaped(q.get('marks', 6))} Marks] (Unit {_escaped(q.get('unit', 1))}, BL: {_escaped(q.get('bl', 2))}, CO: {_escaped(q.get('co', 1))})</b>: {_escaped(q.get('question', ''))}"
         elems.append(Paragraph(q_header, ParagraphStyle("ak_q", parent=_styles["Normal"], fontSize=9, fontName="Helvetica-Bold", spaceBefore=4, spaceAfter=3)))
 
-        answer_text = _escaped(answer).replace("\n", "<br/>")
-        elems.append(Paragraph(answer_text, _A))
+        scheme = q.get("answer_scheme") or {}
+        expected = scheme.get("expected_answer") if isinstance(scheme, dict) else None
+        answer_text = _escaped(expected if isinstance(expected, str) and expected.strip() else answer).replace("\n", "<br/>")
+        elems.append(Paragraph(f"<b>Expected Answer:</b><br/>{answer_text}", _A))
+        criteria = scheme.get("points", []) if isinstance(scheme, dict) else []
+        if isinstance(criteria, list) and criteria:
+            elems.append(Paragraph("<b>Evaluation Scheme:</b>", _A))
+            for point_index, criterion in enumerate(criteria, 1):
+                if not isinstance(criterion, dict):
+                    continue
+                criterion_text = _escaped(criterion.get("point", ""))
+                criterion_marks = _escaped(criterion.get("marks", "0"))
+                line = f"{point_index}. {criterion_text} - {criterion_marks} marks"
+                alternatives = criterion.get("alternatives", [])
+                if isinstance(alternatives, list) and alternatives:
+                    line += f"<br/><font size=8>Accept equivalent wording: {_escaped('; '.join(str(item) for item in alternatives))}</font>"
+                partial = criterion.get("partial_credit")
+                if partial:
+                    line += f"<br/><font size=8>Partial credit: {_escaped(partial)}</font>"
+                elems.append(Paragraph(line, _A))
+            total = scheme.get("total_marks", q.get("marks", "-"))
+            elems.append(Paragraph(f"<b>Total: {_escaped(total)}/{_escaped(q.get('marks', '-'))} Marks</b>", _A))
 
         if q.get("answer_support"):
             sources = ", ".join(str(source) for source in (q.get("answer_sources") or ["Course Notes"]))

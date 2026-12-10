@@ -106,24 +106,29 @@ def seed_documents(subject):
     if db.documents().count_documents({"subject_id": subject_id}):
         print("  documents already present, skipping ingestion")
         return
-    unit_nums = [u["unit"] for u in UNITS]
     for doc_type, fname in DOCS:
         path = os.path.join(DATA_DIR, fname)
         with open(path, "r", encoding="utf-8") as fh:
             raw = fh.read()
         cleaned = document_service.clean_text(raw)
+        detected_units = document_service.detect_units(cleaned)
+        assigned_unit = document_service.infer_unit_from_filename(fname)
         d = {
             "subject_id": subject_id,
             "type": doc_type,
+            "document_type": doc_type,
             "filename": fname,
             "extracted_text": cleaned,
             "char_count": len(cleaned),
-            "detected_units": document_service.detect_units(cleaned),
+            "detected_units": detected_units,
+            "unit": assigned_unit,
+            "unit_number": assigned_unit,
+            "assigned_unit": assigned_unit,
             "uploaded_by": "seed",
             "created_at": db.utcnow(),
         }
         res = db.documents().insert_one(d)
-        chunks = document_service.chunk_text(cleaned, unit_nums)
+        chunks = document_service.chunk_text(cleaned, default_unit=assigned_unit)
         n = rag_service.index_chunks(subject_id, str(res.inserted_id), doc_type, chunks)
         print(f"  ingested {fname} as {doc_type}: {n} chunks indexed")
 
